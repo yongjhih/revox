@@ -1,5 +1,6 @@
 import * as React from "react"
 import {
+  AudioLinesIcon,
   CircleDotIcon,
   CpuIcon,
   DownloadIcon,
@@ -7,6 +8,7 @@ import {
   KeyRoundIcon,
   LockIcon,
   LockOpenIcon,
+  MapPinIcon,
   MenuIcon,
   MicIcon,
   MoonIcon,
@@ -49,13 +51,23 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import {
+  PlaybackAudioEnhancer,
+  formatCaptureModeLabel,
+} from "@/lib/audioEnhancer"
 import { attachReVoxMcpBridge } from "@/lib/mcpBridge"
 import {
   isWebAuthnPasskeySupported,
   registerPasskeyForSession,
   verifyPasskeyForSession,
 } from "@/lib/passkeyAuth"
+import {
+  captureBrowserLocation,
+  clusterPlaces,
+  formatLocationLabel,
+} from "@/lib/placeRegistry"
 import { BrowserLocalRecorder, ReVoxLanClient } from "@/lib/revoxClient"
 import {
   SAMPLE_SESSIONS,
@@ -77,8 +89,10 @@ import {
 import type {
   ActivityKind,
   ActivitySample,
+  AudioCaptureMode,
   ConnectionMode,
   McpToolLogEntry,
+  PlaybackEnhancementMode,
   RecordingSession,
   SpeakerProfile,
   TranscriptSegment,
@@ -99,6 +113,11 @@ export function App() {
   const [filterPersonId, setFilterPersonId] = React.useState<string | null>(
     null
   )
+  const [filterPlaceId, setFilterPlaceId] = React.useState<string | null>(null)
+  const [captureMode, setCaptureMode] =
+    React.useState<AudioCaptureMode>("voice_isolation")
+  const [playbackEnhancement, setPlaybackEnhancement] =
+    React.useState<PlaybackEnhancementMode>("original")
   const [activeSessionId, setActiveSessionId] = React.useState<string>(
     initialRegistry.sessions[0].id
   )
@@ -151,8 +170,11 @@ export function App() {
   const [mcpLogs, setMcpLogs] = React.useState<McpToolLogEntry[]>([])
 
   const audioElRef = React.useRef<HTMLAudioElement | null>(null)
+  const enhancerRef = React.useRef<PlaybackAudioEnhancer | null>(null)
   const lanClientRef = React.useRef<ReVoxLanClient | null>(null)
   const browserRecorderRef = React.useRef<BrowserLocalRecorder | null>(null)
+
+  const places = React.useMemo(() => clusterPlaces(sessions), [sessions])
 
   const activeSession = React.useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? sessions[0],
@@ -197,17 +219,33 @@ export function App() {
     document.documentElement.classList.toggle("dark", isDarkTheme)
   }, [isDarkTheme])
 
-  // Sync HTMLAudioElement if active session has local recorded audioObjectUrl
+  // Sync HTMLAudioElement if active session has local recorded audioObjectUrl + real-time Web Audio DSP
   React.useEffect(() => {
     const audio = audioElRef.current
     if (!audio) return
     if (activeSession.audioObjectUrl) {
       audio.src = activeSession.audioObjectUrl
       audio.playbackRate = Number(playbackRate)
+      if (!enhancerRef.current) {
+        enhancerRef.current = new PlaybackAudioEnhancer()
+      }
+      enhancerRef.current.attach(audio)
     } else {
       audio.removeAttribute("src")
     }
   }, [activeSession.audioObjectUrl, playbackRate])
+
+  // Apply real-time Voice Focus / Noise Reduction / Spatial 3D HRTF parameters during playback
+  React.useEffect(() => {
+    if (!enhancerRef.current) return
+    const activeSeg = activeSession.transcript.find(
+      (seg) => currentTime >= seg.startTime && currentTime <= seg.endTime
+    )
+    enhancerRef.current.applyMode(
+      playbackEnhancement,
+      activeSeg?.speakerId ?? null
+    )
+  }, [activeSession.transcript, currentTime, playbackEnhancement])
 
   // Playback timer loop (real audio element OR synthetic playback for sample sessions)
   React.useEffect(() => {
@@ -578,11 +616,22 @@ export function App() {
   )
 
   const filteredRailSessions = React.useMemo(() => {
-    if (!filterPersonId) return sessions
-    return sessions.filter((s) =>
-      (s.speakers ?? []).some((spk) => spk.personId === filterPersonId)
-    )
-  }, [filterPersonId, sessions])
+    const placeCluster = filterPlaceId
+      ? places.find((p) => p.id === filterPlaceId)
+      : null
+    return sessions.filter((s) => {
+      if (
+        filterPersonId &&
+        !(s.speakers ?? []).some((spk) => spk.personId === filterPersonId)
+      ) {
+        return false
+      }
+      if (placeCluster && !placeCluster.sessionIds.includes(s.id)) {
+        return false
+      }
+      return true
+    })
+  }, [filterPersonId, filterPlaceId, places, sessions])
 
   const handleImportCallSession = React.useCallback(
     (session: RecordingSession) => {
@@ -761,31 +810,43 @@ export function App() {
         setLivePartialTranscript("")
         const rec = new BrowserLocalRecorder()
         try {
-          await rec.start("zh-TW", {
-            onTick: ({
-              elapsed,
-              level,
-              kind,
-              speakers,
-              sample,
-              livePartial,
-            }) => {
-              setLiveElapsed(elapsed)
-              setLiveLevel(level)
-              setLiveActivity(kind)
-              setLiveSpeakers(speakers)
-              setLivePartialTranscript(livePartial)
-              setLiveSamples((prev) => [...prev.slice(-240), sample])
+          await rec.start(
+            "zh-TW",
+            {
+              onTick: ({
+                elapsed,
+                level,
+                kind,
+                speakers,
+                sample,
+                livePartial,
+              }) => {
+                setLiveElapsed(elapsed)
+                setLiveLevel(level)
+                setLiveActivity(kind)
+                setLiveSpeakers(speakers)
+                setLivePartialTranscript(livePartial)
+                setLiveSamples((prev) => [...prev.slice(-240), sample])
+              },
+              onSegment: (seg) => {
+                setLiveSegments((prev) => [...prev, seg])
+              },
             },
-            onSegment: (seg) => {
-              setLiveSegments((prev) => [...prev, seg])
-            },
-          })
+            captureMode
+          )
+          captureBrowserLocation()
+            .then((loc) => rec.setLocation(loc))
+            .catch(() => undefined)
           browserRecorderRef.current = rec
           setIsRecording(true)
           setIsPaused(false)
           if (options?.stealth) setIsStealthActive(true)
-          return { ok: true, action: "start", mode: "browser-mic" }
+          return {
+            ok: true,
+            action: "start",
+            mode: "browser-mic",
+            captureMode,
+          }
         } catch (err) {
           const msg =
             err instanceof Error
@@ -829,7 +890,15 @@ export function App() {
 
       return { ok: true, action }
     },
-    [connectionMode, handleToggleStealth, isRecording, isStealthActive]
+    [
+      applyReconciledSessions,
+      captureMode,
+      connectionMode,
+      handleToggleStealth,
+      isRecording,
+      isStealthActive,
+      sessions,
+    ]
   )
 
   // Wire up BroadcastChannel MCP bridge so mcp.html queries/controls this live studio
@@ -880,8 +949,14 @@ export function App() {
       `# ${activeSession.title}`,
       "",
       `- Device: ${activeSession.deviceName}`,
+      `- Audio Mode: ${formatCaptureModeLabel(activeSession.audioCaptureMode)} (${activeSession.channelCount ?? 1}ch)`,
       `- Duration: ${formatTimecode(activeSession.duration, true)}`,
       `- Speech activity: ${computeActivityRatio(activeSession.activitySamples, "speech")}%`,
+      ...(activeSession.location
+        ? [
+            `- Location: ${formatLocationLabel(activeSession.location)} (${activeSession.location.latitude.toFixed(4)}, ${activeSession.location.longitude.toFixed(4)})`,
+          ]
+        : []),
       "",
       "## Transcript",
       "",
@@ -984,7 +1059,76 @@ export function App() {
 
         <YouTubeImportDialog onImportSession={handleImportYouTubeSession} />
         <CallImportDialog onImportedCall={handleImportCallSession} />
+
+        <div className="flex flex-col gap-1 pt-1">
+          <span className="text-[11px] font-medium text-sidebar-foreground/70">
+            Mic Profile (Voice / Spatial)
+          </span>
+          <ToggleGroup
+            value={[captureMode]}
+            onValueChange={(vals) => {
+              const first = vals[0] as AudioCaptureMode | undefined
+              if (first) setCaptureMode(first)
+            }}
+            size="sm"
+            variant="outline"
+            className="w-full"
+            aria-label="Select microphone capture profile"
+          >
+            <ToggleGroupItem value="voice_isolation" className="flex-1 text-[11px]">
+              Voice
+            </ToggleGroupItem>
+            <ToggleGroupItem value="standard" className="flex-1 text-[11px]">
+              Std
+            </ToggleGroupItem>
+            <ToggleGroupItem value="spatial_audio" className="flex-1 text-[11px]">
+              Spatial
+            </ToggleGroupItem>
+          </ToggleGroup>
+        </div>
       </div>
+
+      {places.length > 0 ? (
+        <div className="flex flex-col gap-1.5 border-b border-sidebar-border px-3 py-2.5">
+          <div className="flex items-center justify-between text-[11px] text-sidebar-foreground/65">
+            <span className="flex items-center gap-1.5 font-medium">
+              <MapPinIcon className="size-3" />
+              Filter by Place
+            </span>
+            {filterPlaceId ? (
+              <button
+                type="button"
+                onClick={() => setFilterPlaceId(null)}
+                className="underline hover:text-sidebar-foreground"
+              >
+                Clear
+              </button>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {places.map((place) => {
+              const active = filterPlaceId === place.id
+              return (
+                <button
+                  key={place.id}
+                  type="button"
+                  onClick={() =>
+                    setFilterPlaceId(active ? null : place.id)
+                  }
+                  className={cn(
+                    "rounded px-2 py-1 text-[11px] font-medium transition-colors",
+                    active
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-sidebar-accent text-sidebar-foreground/85 hover:text-sidebar-foreground"
+                  )}
+                >
+                  {place.placeName} ({place.sessionIds.length})
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      ) : null}
 
       {voicePeople.length > 0 ? (
         <div className="flex flex-col gap-1.5 border-b border-sidebar-border px-3 py-2.5">
@@ -1071,8 +1215,10 @@ export function App() {
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[11px] text-sidebar-foreground/65 tabular-tc">
                   <span>{formatTimecode(session.duration)}</span>
-                  <span>
-                    {speechPct}% speech · {participantCount}人
+                  <span className="truncate">
+                    {session.location
+                      ? session.location.placeName
+                      : `${speechPct}% speech · ${participantCount}人`}
                   </span>
                 </div>
               </button>
@@ -1089,7 +1235,7 @@ export function App() {
           <CpuIcon className="size-3.5" />
           MCP Page
         </a>
-        <span className="tabular-tc text-[11px]">11 WebMCP tools</span>
+        <span className="tabular-tc text-[11px]">13 WebMCP tools</span>
       </div>
     </div>
   )
@@ -1273,8 +1419,10 @@ export function App() {
                     spikes={activeSpikes}
                     bookmarks={activeSession.bookmarks}
                     people={voicePeople}
+                    places={places}
                     sessions={sessions}
                     filterPersonId={filterPersonId}
+                    filterPlaceId={filterPlaceId}
                     connectionMode={connectionMode}
                     connectionError={connectionError}
                     deviceName={remoteDeviceName}
@@ -1284,6 +1432,7 @@ export function App() {
                     liveLevel={liveLevel}
                     mcpLogs={mcpLogs}
                     onSelectFilterPerson={setFilterPersonId}
+                    onSelectFilterPlace={setFilterPlaceId}
                     onRenamePerson={handleRenamePerson}
                     onOpenPersonRecording={handleOpenPersonRecording}
                     onLanUrlChange={setLanUrl}
@@ -1415,6 +1564,55 @@ export function App() {
                 onAddBookmark={() => handleAddBookmark()}
               />
 
+              {!isRecording ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-secondary/25 px-4 py-2 text-xs md:px-6">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {activeSession.location ? (
+                      <Badge variant="outline">
+                        <MapPinIcon className="size-3 text-speech" />
+                        {formatLocationLabel(activeSession.location)}
+                      </Badge>
+                    ) : null}
+                    <Badge variant="secondary">
+                      <AudioLinesIcon className="size-3" />
+                      {formatCaptureModeLabel(activeSession.audioCaptureMode)}
+                      {(activeSession.channelCount ?? 1) >= 2
+                        ? ` · ${activeSession.channelCount}ch`
+                        : ""}
+                    </Badge>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className="hidden text-[11px] font-medium text-muted-foreground sm:inline">
+                      DSP &amp; Spatial
+                    </span>
+                    <ToggleGroup
+                      value={[playbackEnhancement]}
+                      onValueChange={(vals) => {
+                        const first = vals[0] as
+                          | PlaybackEnhancementMode
+                          | undefined
+                        if (first) setPlaybackEnhancement(first)
+                      }}
+                      size="sm"
+                      variant="outline"
+                      aria-label="Playback voice focus, denoise, and spatial audio mode"
+                    >
+                      <ToggleGroupItem value="original">Original</ToggleGroupItem>
+                      <ToggleGroupItem value="voice_focus">
+                        Voice Focus
+                      </ToggleGroupItem>
+                      <ToggleGroupItem value="noise_reduction">
+                        Denoise
+                      </ToggleGroupItem>
+                      <ToggleGroupItem value="spatial_stage">
+                        Spatial 3D
+                      </ToggleGroupItem>
+                    </ToggleGroup>
+                  </div>
+                </div>
+              ) : null}
+
               <div className="grid min-h-0 flex-1 grid-cols-1 xl:grid-cols-[1fr_320px]">
                 <TranscriptLedger
                   segments={displayedSegments}
@@ -1434,8 +1632,10 @@ export function App() {
                     spikes={activeSpikes}
                     bookmarks={activeSession.bookmarks}
                     people={voicePeople}
+                    places={places}
                     sessions={sessions}
                     filterPersonId={filterPersonId}
+                    filterPlaceId={filterPlaceId}
                     connectionMode={connectionMode}
                     connectionError={connectionError}
                     deviceName={remoteDeviceName}
@@ -1445,6 +1645,7 @@ export function App() {
                     liveLevel={liveLevel}
                     mcpLogs={mcpLogs}
                     onSelectFilterPerson={setFilterPersonId}
+                    onSelectFilterPlace={setFilterPlaceId}
                     onRenamePerson={handleRenamePerson}
                     onOpenPersonRecording={handleOpenPersonRecording}
                     onLanUrlChange={setLanUrl}

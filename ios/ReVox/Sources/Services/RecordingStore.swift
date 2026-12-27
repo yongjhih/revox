@@ -93,6 +93,16 @@ public final class RecordingStore: ObservableObject {
         persist()
     }
 
+    public var places: [PlaceCluster] {
+        PlaceRegistry.clusterPlaces(from: sessions)
+    }
+
+    public func updateLocation(sessionId: String, location: RecordingLocation?) {
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
+        sessions[idx].location = location
+        persist()
+    }
+
     public func setPasskeyProtection(sessionId: String, enabled: Bool) {
         guard let idx = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
         sessions[idx].isPasskeyProtected = enabled
@@ -145,13 +155,17 @@ public final class RecordingStore: ObservableObject {
             "# \(session.title)",
             "",
             "- Device: \(session.deviceName)",
+            "- Audio Mode: \(session.audioCaptureMode.title) (\(session.channelCount)ch)",
             "- Duration: \(TimecodeFormatter.format(session.duration, showTenths: true))",
             "- Participants: \(session.participantSummary.conciseLabel)",
-            "- Speech activity: \(Int(session.speechRatio * 100))%",
-            "",
-            "## Speakers",
-            ""
+            "- Speech activity: \(Int(session.speechRatio * 100))%"
         ]
+        if let loc = session.location {
+            lines.append("- Location: \(loc.shortDisplayName) (\(String(format: "%.4f, %.4f", loc.latitude, loc.longitude)))")
+        }
+        lines.append("")
+        lines.append("## Speakers")
+        lines.append("")
         for spk in session.speakers {
             lines.append("- **\(spk.displayName)** (\(spk.id) · \(spk.voiceEstimate.shortLabel) · ~\(Int(spk.averagePitchHz)) Hz · \(Int(spk.speakingSeconds))s)")
         }
@@ -208,6 +222,17 @@ public final class RecordingStore: ObservableObject {
                 localeIdentifier: "zh-TW",
                 isSample: true,
                 deviceName: "\(deviceLabel) (Sample)",
+                audioCaptureMode: .voiceIsolation,
+                channelCount: 1,
+                location: RecordingLocation(
+                    latitude: 25.0339,
+                    longitude: 121.5645,
+                    placeName: "Xinyi District Office",
+                    locality: "Taipei",
+                    administrativeArea: "Taipei City",
+                    country: "Taiwan",
+                    capturedAt: Date().addingTimeInterval(-3600 * 3)
+                ),
                 isPasskeyProtected: false,
                 speakers: [
                     SpeakerProfile(id: "A", displayName: "Speaker A", voiceEstimate: .male, averagePitchHz: 122, speakingSeconds: 61, segmentCount: 2),
@@ -304,6 +329,17 @@ public final class RecordingStore: ObservableObject {
                 localeIdentifier: "zh-TW",
                 isSample: true,
                 deviceName: "iPhone 18 Pro (Sample)",
+                audioCaptureMode: .voiceIsolation,
+                channelCount: 1,
+                location: RecordingLocation(
+                    latitude: 25.0329,
+                    longitude: 121.5297,
+                    placeName: "Yongkang Cafe",
+                    locality: "Da'an, Taipei",
+                    administrativeArea: "Taipei City",
+                    country: "Taiwan",
+                    capturedAt: Date().addingTimeInterval(-3600 * 18)
+                ),
                 isPasskeyProtected: true,
                 speakers: [
                     SpeakerProfile(id: "A", displayName: "Speaker A", voiceEstimate: .female, averagePitchHz: 224, speakingSeconds: 65, segmentCount: 2),
@@ -369,6 +405,17 @@ public final class RecordingStore: ObservableObject {
                 localeIdentifier: "en-US",
                 isSample: true,
                 deviceName: "iPad Pro (Sample)",
+                audioCaptureMode: .spatialAudio,
+                channelCount: 2,
+                location: RecordingLocation(
+                    latitude: 25.0341,
+                    longitude: 121.5642,
+                    placeName: "Xinyi District Office",
+                    locality: "Taipei",
+                    administrativeArea: "Taipei City",
+                    country: "Taiwan",
+                    capturedAt: Date().addingTimeInterval(-3600 * 34)
+                ),
                 isPasskeyProtected: false,
                 speakers: [
                     SpeakerProfile(id: "A", displayName: "Speaker A", voiceEstimate: .neutral, averagePitchHz: 174, speakingSeconds: 20, segmentCount: 1)

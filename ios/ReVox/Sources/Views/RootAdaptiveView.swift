@@ -10,6 +10,7 @@ public struct RootAdaptiveView: View {
     @StateObject private var server = LANRemoteServer()
     @StateObject private var passkeyManager = PasskeyAccessManager()
     @StateObject private var callMonitor = CallMonitorService()
+    @StateObject private var locationService = LocationCaptureService()
 
     @State private var isStealthPresented: Bool = false
     @State private var stealthFaceMode: StealthFaceMode = .pureBlack
@@ -17,10 +18,12 @@ public struct RootAdaptiveView: View {
     @State private var liveFilter: TimelineActivityFilter = .all
     @State private var showRemoteSheetInSplit: Bool = false
     @State private var showPeopleSheetInSplit: Bool = false
+    @State private var showPlacesSheetInSplit: Bool = false
     @State private var showYouTubeImportSheet: Bool = false
     @State private var showCallSheet: Bool = false
     @State private var pausedByPhoneCall: Bool = false
     @State private var filterPersonId: String? = nil
+    @State private var filterPlaceId: String? = nil
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
 
     public init() {}
@@ -51,6 +54,11 @@ public struct RootAdaptiveView: View {
                                         showPeopleSheetInSplit = true
                                     } label: {
                                         Label("People", systemImage: "person.2.fill")
+                                    }
+                                    Button {
+                                        showPlacesSheetInSplit = true
+                                    } label: {
+                                        Label("Places", systemImage: "map.fill")
                                     }
                                     Button {
                                         showRemoteSheetInSplit = true
@@ -87,6 +95,20 @@ public struct RootAdaptiveView: View {
                             .toolbar {
                                 ToolbarItem(placement: .confirmationAction) {
                                     Button("Done") { showPeopleSheetInSplit = false }
+                                }
+                            }
+                        }
+                    }
+                    .sheet(isPresented: $showPlacesSheetInSplit) {
+                        NavigationStack {
+                            PlacesDirectoryView(
+                                store: store,
+                                recorder: recorder,
+                                passkeyManager: passkeyManager
+                            )
+                            .toolbar {
+                                ToolbarItem(placement: .confirmationAction) {
+                                    Button("Done") { showPlacesSheetInSplit = false }
                                 }
                             }
                         }
@@ -150,6 +172,17 @@ public struct RootAdaptiveView: View {
                         }
 
                         NavigationStack {
+                            PlacesDirectoryView(
+                                store: store,
+                                recorder: recorder,
+                                passkeyManager: passkeyManager
+                            )
+                        }
+                        .tabItem {
+                            Label("Places", systemImage: "map.fill")
+                        }
+
+                        NavigationStack {
                             RemoteBridgeView(
                                 server: server,
                                 stealthFaceMode: $stealthFaceMode,
@@ -176,9 +209,8 @@ public struct RootAdaptiveView: View {
                 },
                 onStartSpeakerphoneCallCapture: { title, lockWithPasskey in
                     Task {
-                        await recorder.startRecording(
+                        await startRecordingWithLocation(
                             title: title,
-                            localeIdentifier: localeIdentifier,
                             sourceKind: .phoneCall,
                             lockWithPasskey: lockWithPasskey
                         )
@@ -347,6 +379,60 @@ public struct RootAdaptiveView: View {
                     }
                 }
 
+                // Capture Audio Profile (Voice Isolation / Standard / Spatial Audio) + AirPods System Mic Mode + Geotagging
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Label("Audio Mode", systemImage: "waveform.badge.mic")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Button {
+                            recorder.openSystemMicrophoneModePicker()
+                        } label: {
+                            Label("Mic: \(recorder.systemMicrophoneModeLabel)", systemImage: "airpodspro")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    Picker("Capture Mode", selection: $recorder.captureMode) {
+                        ForEach(AudioCaptureMode.allCases, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(recorder.isRecording)
+
+                    HStack(spacing: 8) {
+                        Text(recorder.captureMode.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(recorder.activeInputRouteName)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Divider()
+
+                    Toggle(isOn: $locationService.isGeotaggingEnabled) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "mappin.and.ellipse")
+                                .foregroundStyle(.tint)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Tag Recording Location")
+                                    .font(.subheadline.weight(.medium))
+                                Text(locationService.isGeotaggingEnabled ? locationService.statusLabel : "Location metadata disabled")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .padding(12)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
                 // Primary capture + stealth dark-screen controls (all >= 44pt targets)
                 VStack(spacing: 12) {
                     if recorder.isRecording {
@@ -386,7 +472,7 @@ public struct RootAdaptiveView: View {
                     } else {
                         Button {
                             Task {
-                                await recorder.startRecording(localeIdentifier: localeIdentifier)
+                                await startRecordingWithLocation()
                             }
                         } label: {
                             Label("Start Recording", systemImage: "record.circle")
@@ -400,7 +486,7 @@ public struct RootAdaptiveView: View {
                     Button {
                         Task {
                             if !recorder.isRecording {
-                                await recorder.startRecording(localeIdentifier: localeIdentifier)
+                                await startRecordingWithLocation()
                             }
                             isStealthPresented = true
                             server.broadcastSnapshot()
@@ -428,10 +514,38 @@ public struct RootAdaptiveView: View {
 
     // MARK: - Sessions Library List
 
+    private func startRecordingWithLocation(
+        title: String? = nil,
+        sourceKind: RecordingSourceKind = .microphone,
+        lockWithPasskey: Bool = false
+    ) async {
+        await recorder.startRecording(
+            title: title,
+            localeIdentifier: localeIdentifier,
+            sourceKind: sourceKind,
+            lockWithPasskey: lockWithPasskey,
+            location: locationService.isGeotaggingEnabled ? locationService.latestLocation : nil
+        )
+        if locationService.isGeotaggingEnabled {
+            Task {
+                let resolved = await locationService.captureCurrentLocation()
+                recorder.attachLocationToActiveRecording(resolved)
+            }
+        }
+    }
+
     private func libraryListView(isSplitView: Bool) -> some View {
+        let placeSessionIds: Set<String>? = filterPlaceId.flatMap { pid in
+            store.places.first(where: { $0.id == pid }).map { Set($0.sessionIds) }
+        }
         let visibleSessions = store.sessions.filter { session in
-            guard let pid = filterPersonId else { return true }
-            return session.speakers.contains(where: { $0.personId == pid })
+            if let pid = filterPersonId, !session.speakers.contains(where: { $0.personId == pid }) {
+                return false
+            }
+            if let allowedPlaceIds = placeSessionIds, !allowedPlaceIds.contains(session.id) {
+                return false
+            }
+            return true
         }
 
         return List(selection: isSplitView ? $store.selectedSessionId : nil) {
@@ -444,7 +558,7 @@ public struct RootAdaptiveView: View {
                                     store.add(saved)
                                 }
                             } else {
-                                await recorder.startRecording(localeIdentifier: localeIdentifier)
+                                await startRecordingWithLocation()
                             }
                         }
                     } label: {
@@ -454,6 +568,42 @@ public struct RootAdaptiveView: View {
                         )
                         .foregroundStyle(Color(red: 0.84, green: 0.23, blue: 0.18))
                         .font(.headline)
+                    }
+                }
+            }
+
+            if !store.places.isEmpty {
+                Section("Filter by Place") {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button {
+                                filterPlaceId = nil
+                            } label: {
+                                Text("All Places")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(filterPlaceId == nil ? Color.accentColor : Color.secondary.opacity(0.16), in: Capsule())
+                                    .foregroundStyle(filterPlaceId == nil ? .white : .primary)
+                            }
+                            .buttonStyle(.plain)
+
+                            ForEach(store.places) { place in
+                                let active = filterPlaceId == place.id
+                                Button {
+                                    filterPlaceId = active ? nil : place.id
+                                } label: {
+                                    Label("\(place.placeName) (\(place.sessionCount))", systemImage: "mappin")
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(active ? Color.accentColor : Color.secondary.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(active ? .white : .primary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
                     }
                 }
             }
@@ -533,20 +683,24 @@ public struct RootAdaptiveView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Text("\(Int(session.speechRatio * 100))% speech")
                     .foregroundStyle(Color(red: 0.84, green: 0.23, blue: 0.18))
                 if !session.speakers.isEmpty {
                     Text(session.participantSummary.conciseLabel)
                         .foregroundStyle(.secondary)
-                } else {
-                    Text("\(Int(session.motionRatio * 100))% motion")
-                        .foregroundStyle(Color(red: 0.78, green: 0.48, blue: 0.10))
+                        .lineLimit(1)
                 }
                 Spacer()
-                Text(session.deviceName)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if let loc = session.location {
+                    Label(loc.placeName, systemImage: "mappin")
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text(session.deviceName)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
             .font(.caption)
         }
@@ -587,6 +741,7 @@ public struct RootAdaptiveView: View {
                 isPlaying: recorder.isPlaying,
                 livePartialTranscript: recorder.transcriber.livePartialText,
                 localeIdentifier: localeIdentifier,
+                audioCaptureMode: recorder.captureMode,
                 lanAddress: server.lanAddress,
                 lanPort: Int(server.port),
                 connectedClients: server.connectedWebSocketCount
@@ -610,6 +765,10 @@ public struct RootAdaptiveView: View {
 
         server.peopleProvider = {
             store.voicePeople
+        }
+
+        server.placesProvider = {
+            store.places
         }
 
         server.onRenamePerson = { personId, name in

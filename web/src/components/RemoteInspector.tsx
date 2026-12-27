@@ -8,6 +8,7 @@ import {
   ExternalLinkIcon,
   EyeOffIcon,
   LockIcon,
+  MapPinIcon,
   PencilIcon,
   RadioIcon,
   UsersIcon,
@@ -29,6 +30,10 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Separator } from "@/components/ui/separator"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import {
+  buildOpenStreetMapUrl,
+  searchPlaces,
+} from "@/lib/placeRegistry"
 import { formatTimecode } from "@/lib/sampleSessions"
 import { cn } from "@/lib/utils"
 import { formatVoiceGenderLabel } from "@/lib/voiceDiarizer"
@@ -41,6 +46,7 @@ import type {
   BookmarkMarker,
   ConnectionMode,
   McpToolLogEntry,
+  PlaceCluster,
   RecordingSession,
   VoicePerson,
 } from "@/types/revox"
@@ -49,8 +55,10 @@ interface RemoteInspectorProps {
   spikes: ActivitySpike[]
   bookmarks: BookmarkMarker[]
   people: VoicePerson[]
+  places: PlaceCluster[]
   sessions: RecordingSession[]
   filterPersonId: string | null
+  filterPlaceId: string | null
   connectionMode: ConnectionMode
   connectionError: string | null
   deviceName: string
@@ -60,6 +68,7 @@ interface RemoteInspectorProps {
   liveLevel: number
   mcpLogs: McpToolLogEntry[]
   onSelectFilterPerson: (personId: string | null) => void
+  onSelectFilterPlace: (placeId: string | null) => void
   onRenamePerson: (personId: string, newName: string) => void
   onOpenPersonRecording: (sessionId: string, firstTimestamp: number) => void
   onLanUrlChange: (value: string) => void
@@ -78,8 +87,10 @@ export function RemoteInspector({
   spikes,
   bookmarks,
   people,
+  places,
   sessions,
   filterPersonId,
+  filterPlaceId,
   connectionMode,
   connectionError,
   deviceName,
@@ -89,6 +100,7 @@ export function RemoteInspector({
   liveLevel,
   mcpLogs,
   onSelectFilterPerson,
+  onSelectFilterPlace,
   onRenamePerson,
   onOpenPersonRecording,
   onLanUrlChange,
@@ -100,6 +112,7 @@ export function RemoteInspector({
 }: RemoteInspectorProps) {
   const [copiedCmd, setCopiedCmd] = React.useState(false)
   const [peopleQuery, setPeopleQuery] = React.useState("")
+  const [placesQuery, setPlacesQuery] = React.useState("")
   const [editingPersonId, setEditingPersonId] = React.useState<string | null>(
     null
   )
@@ -108,6 +121,11 @@ export function RemoteInspector({
   const visiblePeople = React.useMemo(
     () => searchVoicePeople(peopleQuery, people),
     [people, peopleQuery]
+  )
+
+  const visiblePlaces = React.useMemo(
+    () => searchPlaces(placesQuery, places),
+    [places, placesQuery]
   )
 
   const copyCommand = async () => {
@@ -126,23 +144,27 @@ export function RemoteInspector({
       className="flex h-full min-h-0 flex-col border-l bg-secondary/35"
     >
       <Tabs defaultValue="peaks" className="flex min-h-0 flex-1 flex-col">
-        <div className="border-b px-3 py-3">
+        <div className="border-b px-2 py-3">
           <TabsList className="w-full">
-            <TabsTrigger value="peaks" className="flex-1">
+            <TabsTrigger value="peaks" className="flex-1 px-1.5 text-xs">
               <ActivityIcon />
-              Peaks
+              <span className="sr-only sm:not-sr-only">Peaks</span>
             </TabsTrigger>
-            <TabsTrigger value="people" className="flex-1">
+            <TabsTrigger value="people" className="flex-1 px-1.5 text-xs">
               <UsersIcon />
-              People
+              <span className="sr-only sm:not-sr-only">People</span>
             </TabsTrigger>
-            <TabsTrigger value="remote" className="flex-1">
+            <TabsTrigger value="places" className="flex-1 px-1.5 text-xs">
+              <MapPinIcon />
+              <span className="sr-only sm:not-sr-only">Places</span>
+            </TabsTrigger>
+            <TabsTrigger value="remote" className="flex-1 px-1.5 text-xs">
               <RadioIcon />
-              LAN
+              <span className="sr-only sm:not-sr-only">LAN</span>
             </TabsTrigger>
-            <TabsTrigger value="mcp" className="flex-1">
+            <TabsTrigger value="mcp" className="flex-1 px-1.5 text-xs">
               <CpuIcon />
-              MCP
+              <span className="sr-only sm:not-sr-only">MCP</span>
             </TabsTrigger>
           </TabsList>
         </div>
@@ -366,6 +388,125 @@ export function RemoteInspector({
           </ScrollArea>
         </TabsContent>
 
+        <TabsContent value="places" className="min-h-0 flex-1">
+          <ScrollArea className="h-full">
+            <div className="flex flex-col gap-3 p-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-foreground">
+                  Recording Places Atlas
+                </h3>
+                <span className="tabular-tc text-xs text-muted-foreground">
+                  {visiblePlaces.length}
+                </span>
+              </div>
+
+              <Input
+                value={placesQuery}
+                onChange={(e) => setPlacesQuery(e.target.value)}
+                placeholder="Search venue, district, city..."
+                aria-label="Search recording places"
+              />
+
+              {visiblePlaces.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No geotagged recordings match your search. Enable location
+                  tagging on iPhone or browser capture to organize by place.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {visiblePlaces.map((place) => {
+                    const isFiltered = filterPlaceId === place.id
+                    const placeSessions = sessions.filter((s) =>
+                      place.sessionIds.includes(s.id)
+                    )
+                    return (
+                      <div
+                        key={place.id}
+                        className={cn(
+                          "flex flex-col gap-2 rounded-md border bg-card p-3 transition-colors",
+                          isFiltered
+                            ? "border-primary bg-selection-wash/60"
+                            : ""
+                        )}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSelectFilterPlace(isFiltered ? null : place.id)
+                            }
+                            className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
+                          >
+                            <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                              <MapPinIcon className="size-3.5 shrink-0 text-speech" />
+                              <span className="truncate">{place.placeName}</span>
+                            </span>
+                            <span className="truncate text-[11px] text-muted-foreground">
+                              {place.locality}
+                              {place.country ? ` · ${place.country}` : ""}
+                            </span>
+                          </button>
+
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            render={
+                              <a
+                                href={buildOpenStreetMapUrl(
+                                  place.latitude,
+                                  place.longitude
+                                )}
+                                target="_blank"
+                                rel="noreferrer"
+                                aria-label={`Open ${place.placeName} on map`}
+                              />
+                            }
+                            nativeButton={false}
+                          >
+                            <ExternalLinkIcon />
+                          </Button>
+                        </div>
+
+                        <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-tc">
+                          <span>
+                            {place.latitude.toFixed(4)},{" "}
+                            {place.longitude.toFixed(4)}
+                          </span>
+                          <span>
+                            {place.sessionIds.length} 筆 ·{" "}
+                            {formatTimecode(place.totalDuration)}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-col gap-1">
+                          {placeSessions.map((s) => (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() => onOpenPersonRecording(s.id, 0)}
+                              className="flex items-center justify-between gap-2 rounded bg-secondary/70 px-2 py-1.5 text-left text-[11px] hover:bg-accent"
+                            >
+                              <span className="flex min-w-0 items-center gap-1.5 truncate text-foreground">
+                                {s.isPasskeyProtected ? (
+                                  <LockIcon className="size-3 shrink-0 text-primary" />
+                                ) : null}
+                                <span className="truncate">{s.title}</span>
+                              </span>
+                              <span className="tabular-tc shrink-0 text-muted-foreground">
+                                {formatTimecode(s.duration)}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </ScrollArea>
+        </TabsContent>
+
         <TabsContent value="remote" className="min-h-0 flex-1">
           <ScrollArea className="h-full">
             <div className="flex flex-col gap-4 p-4">
@@ -511,7 +652,7 @@ export function RemoteInspector({
                   <span className="text-xs font-semibold text-foreground">
                     MCP Pages Endpoint
                   </span>
-                  <Badge variant="secondary">11 WebMCP tools</Badge>
+                  <Badge variant="secondary">13 WebMCP tools</Badge>
                 </div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   Open the static MCP Page alongside your local AI assistant via{" "}

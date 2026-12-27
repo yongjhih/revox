@@ -1,9 +1,12 @@
+import { buildCaptureAudioConstraints } from "@/lib/audioEnhancer"
 import { VoiceDiarizer, estimatePitchHz } from "@/lib/voiceDiarizer"
 import type {
   ActivityKind,
   ActivitySample,
+  AudioCaptureMode,
   BookmarkMarker,
   RecorderStateSnapshot,
+  RecordingLocation,
   RecordingSession,
   SpeakerProfile,
   TranscriptSegment,
@@ -158,14 +161,25 @@ export class BrowserLocalRecorder {
   private recognition: BrowserSpeechRecognition | null = null
   private livePartial = ""
   private locale = "zh-TW"
+  private captureMode: AudioCaptureMode = "voice_isolation"
+  private channelCount = 1
+  private location: RecordingLocation | null = null
   private diarizer = new VoiceDiarizer()
   private latestSpeaker: SpeakerProfile | null = null
 
+  setLocation(location: RecordingLocation | null): void {
+    this.location = location
+  }
+
   async start(
     locale: string,
-    callbacks: BrowserCaptureCallbacks
+    callbacks: BrowserCaptureCallbacks,
+    captureMode: AudioCaptureMode = "voice_isolation"
   ): Promise<void> {
     this.locale = locale
+    this.captureMode = captureMode
+    this.channelCount = captureMode === "spatial_audio" ? 2 : 1
+    this.location = null
     this.chunks = []
     this.samples = []
     this.segments = []
@@ -177,8 +191,14 @@ export class BrowserLocalRecorder {
     this.diarizer.reset()
     this.latestSpeaker = null
 
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: buildCaptureAudioConstraints(captureMode),
+    })
     this.stream = stream
+    const settings = stream.getAudioTracks()[0]?.getSettings()
+    if (typeof settings?.channelCount === "number" && settings.channelCount > 0) {
+      this.channelCount = settings.channelCount
+    }
 
     const AudioCtx =
       window.AudioContext ||
@@ -420,6 +440,9 @@ export class BrowserLocalRecorder {
       localeIdentifier: this.locale,
       isSample: false,
       deviceName: "Browser Local Mic",
+      audioCaptureMode: this.captureMode,
+      channelCount: this.channelCount,
+      location: this.location,
       isPasskeyProtected: false,
       passkeyCredentialId: null,
       speakers: this.diarizer.currentSpeakers(),

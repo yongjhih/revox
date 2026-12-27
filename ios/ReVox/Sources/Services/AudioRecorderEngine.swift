@@ -18,11 +18,19 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     @Published public private(set) var liveBookmarks: [BookmarkMarker] = []
     @Published public private(set) var lastError: String?
 
-    // Playback state
+    // Spatial Audio, Voice Focus & System Microphone Mode (AirPods / iPhone)
+    @Published public var captureMode: AudioCaptureMode = .voiceIsolation
+    @Published public private(set) var activeChannelCount: Int = 1
+    @Published public private(set) var activeInputRouteName: String = "Built-in Mic"
+    @Published public private(set) var systemMicrophoneModeLabel: String = "Standard"
+    @Published public private(set) var isSpatialRouteAvailable: Bool = false
+
+    // Playback + Real-time DSP state (Voice Focus / Denoise / Spatial 3D HRTF)
     @Published public private(set) var isPlaying: Bool = false
     @Published public var playbackTime: Double = 0
     @Published public var playbackRate: Float = 1.0
     @Published public var skipSilenceEnabled: Bool = false
+    @Published public var playbackEnhancement: PlaybackEnhancementMode = .original
     @Published public private(set) var playingSessionId: String?
 
     private let audioEngine = AVAudioEngine()
@@ -31,11 +39,21 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     private var activeSessionTitle: String = ""
     private var activeSourceKind: RecordingSourceKind = .microphone
     private var activeLockWithPasskey: Bool = false
+    private var activeLocation: RecordingLocation?
     private var recordingStartDate: Date?
     private var sampleTimer: Timer?
     private var playbackTimer: Timer?
-    private var audioPlayer: AVAudioPlayer?
     private var currentPlaybackSession: RecordingSession?
+
+    // Real-time Playback DSP Graph (AVAudioEngine + EQ + TimePitch + Spatial AVAudioEnvironmentNode)
+    private var playbackEngine: AVAudioEngine?
+    private var playbackNode: AVAudioPlayerNode?
+    private var playbackEQ: AVAudioUnitEQ?
+    private var playbackTimePitch: AVAudioUnitTimePitch?
+    private var playbackEnvironment: AVAudioEnvironmentNode?
+    private var playbackAudioFile: AVAudioFile?
+    private var playbackStartOffset: Double = 0
+    private var audioPlayerFallback: AVAudioPlayer?
 
     private var latestRmsDb: Double = -60
     private var latestPeakDb: Double = -60
@@ -62,10 +80,46 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
             self.liveSegments.append(enriched)
             self.onTelemetryTick?()
         }
-        observeAudioInterruptions()
+        refreshAudioRouteInfo()
+        observeAudioNotifications()
     }
 
-    private func observeAudioInterruptions() {
+    // MARK: - System Microphone Mode (AirPods / iOS Voice Isolation / Wide Spectrum)
+
+    /// Opens iOS's native Control Center Microphone Mode picker (Standard / Voice Isolation / Wide Spectrum)
+    /// directly inside ReVox — the same Apple SDK control AirPods and FaceTime expose.
+    public func openSystemMicrophoneModePicker() {
+        AVCaptureDevice.showSystemUserInterface(.microphoneModes)
+        refreshAudioRouteInfo()
+    }
+
+    public func refreshAudioRouteInfo() {
+        let session = AVAudioSession.sharedInstance()
+        let currentRoute = session.currentRoute
+        if let input = currentRoute.inputs.first {
+            activeInputRouteName = input.portName
+            let supportsStereo = input.dataSources?.contains(where: {
+                $0.supportedPolarPatterns?.contains(.stereo) == true
+            }) ?? false
+            isSpatialRouteAvailable = supportsStereo || session.maximumInputNumberOfChannels >= 2
+        } else {
+            activeInputRouteName = "Built-in Mic"
+            isSpatialRouteAvailable = session.maximumInputNumberOfChannels >= 2
+        }
+
+        switch AVCaptureDevice.activeMicrophoneMode {
+        case .standard:
+            systemMicrophoneModeLabel = "Standard"
+        case .wideSpectrum:
+            systemMicrophoneModeLabel = "Wide Spectrum"
+        case .voiceIsolation:
+            systemMicrophoneModeLabel = "Voice Isolation"
+        @unknown default:
+            systemMicrophoneModeLabel = "Auto"
+        }
+    }
+
+    private func observeAudioNotifications() {
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: nil,
@@ -91,6 +145,16 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
                 }
             }
         }
+
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshAudioRouteInfo()
+            }
+        }
     }
 
     public func audioDirectoryURL() -> URL {
@@ -105,7 +169,8 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         title: String? = nil,
         localeIdentifier: String = "zh-TW",
         sourceKind: RecordingSourceKind = .microphone,
-        lockWithPasskey: Bool = false
+        lockWithPasskey: Bool = false,
+        location: RecordingLocation? = nil
     ) async {
         guard !isRecording else { return }
         stopPlayback()
@@ -120,6 +185,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         activeSessionTitle = sessionTitle
         activeSourceKind = sourceKind
         activeLockWithPasskey = lockWithPasskey
+        activeLocation = location
         elapsed = 0
         liveSamples = []
         liveSegments = []
@@ -132,9 +198,9 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         recordingStartDate = Date()
 
         do {
-            try configureBackgroundAudioSession()
+            try configureBackgroundAudioSession(for: captureMode)
             if granted {
-                try startHardwareCapture()
+                try startHardwareCapture(mode: captureMode)
                 simulatedCaptureMode = false
                 transcriber.start(startTime: 0)
             } else {
@@ -144,13 +210,21 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         } catch {
             // In iOS Simulator without a hardware mic, gracefully run simulated acoustic meter so UI/LAN testing works.
             simulatedCaptureMode = true
+            activeChannelCount = captureMode == .spatialAudio ? 2 : 1
             lastError = nil
         }
 
+        refreshAudioRouteInfo()
         isRecording = true
         isPaused = false
         startSamplingTimer()
         onTelemetryTick?()
+    }
+
+    public func attachLocationToActiveRecording(_ location: RecordingLocation?) {
+        if let location {
+            activeLocation = location
+        }
     }
 
     public func pauseRecording() {
@@ -189,6 +263,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         if !simulatedCaptureMode {
             audioEngine.inputNode.removeTap(onBus: 0)
             audioEngine.stop()
+            try? audioEngine.inputNode.setVoiceProcessingEnabled(false)
         }
         audioFile = nil
 
@@ -215,6 +290,9 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
             isSample: false,
             deviceName: activeSourceKind == .phoneCall ? "Speakerphone Call" : UIDevice.current.name,
             sourceKind: activeSourceKind,
+            audioCaptureMode: captureMode,
+            channelCount: activeChannelCount,
+            location: activeLocation,
             isPasskeyProtected: activeLockWithPasskey,
             speakers: detectedSpeakers,
             activitySamples: liveSamples.isEmpty ? [ActivitySample(id: 0, time: 0, rmsDb: -55, peakDb: -50, level: 0.08, kind: .quiet)] : liveSamples,
@@ -228,11 +306,17 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         currentActivity = .quiet
         currentSpeakerId = nil
         activeFileName = nil
+        activeLocation = nil
         onTelemetryTick?()
         return session
     }
 
-    // MARK: - Playback & Seeking
+    // MARK: - Playback, Voice Focus DSP & Spatial 3D Audio
+
+    public func setPlaybackEnhancement(_ mode: PlaybackEnhancementMode) {
+        playbackEnhancement = mode
+        applyPlaybackDSPSettings()
+    }
 
     public func loadAndTogglePlay(session: RecordingSession) {
         if playingSessionId == session.id && isPlaying {
@@ -251,16 +335,20 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         playingSessionId = session.id
         playbackTime = 0
 
-        if let fileName = session.audioFileName {
-            let url = audioDirectoryURL().appendingPathComponent(fileName)
-            if FileManager.default.fileExists(atPath: url.path) {
-                try? configurePlaybackAudioSession()
-                audioPlayer = try? AVAudioPlayer(contentsOf: url)
-                audioPlayer?.enableRate = true
-                audioPlayer?.rate = playbackRate
-                audioPlayer?.prepareToPlay()
-            }
+        guard let fileName = session.audioFileName else { return }
+        let url = audioDirectoryURL().appendingPathComponent(fileName)
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+
+        try? configurePlaybackAudioSession()
+        if buildDSPPlaybackEngine(for: url) {
+            return
         }
+
+        // Fallback to AVAudioPlayer if AVAudioFile engine graph fails for a given codec
+        audioPlayerFallback = try? AVAudioPlayer(contentsOf: url)
+        audioPlayerFallback?.enableRate = true
+        audioPlayerFallback?.rate = playbackRate
+        audioPlayerFallback?.prepareToPlay()
     }
 
     public func seek(to time: Double, in session: RecordingSession) {
@@ -269,7 +357,10 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         }
         let clamped = min(max(0, time), max(0.1, session.duration))
         playbackTime = clamped
-        audioPlayer?.currentTime = clamped
+        audioPlayerFallback?.currentTime = clamped
+        if isPlaying, playbackNode != nil {
+            schedulePlaybackSegment(from: clamped)
+        }
         onTelemetryTick?()
     }
 
@@ -293,12 +384,14 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
 
     public func setPlaybackRate(_ rate: Float) {
         playbackRate = rate
-        audioPlayer?.rate = rate
+        playbackTimePitch?.rate = rate
+        audioPlayerFallback?.rate = rate
     }
 
     public func pausePlayback() {
         isPlaying = false
-        audioPlayer?.pause()
+        playbackNode?.pause()
+        audioPlayerFallback?.pause()
         playbackTimer?.invalidate()
         playbackTimer = nil
         onTelemetryTick?()
@@ -306,10 +399,172 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
 
     public func stopPlayback() {
         isPlaying = false
-        audioPlayer?.stop()
-        audioPlayer = nil
+        playbackNode?.stop()
+        playbackEngine?.stop()
+        playbackEngine = nil
+        playbackNode = nil
+        playbackEQ = nil
+        playbackTimePitch = nil
+        playbackEnvironment = nil
+        playbackAudioFile = nil
+        audioPlayerFallback?.stop()
+        audioPlayerFallback = nil
         playbackTimer?.invalidate()
         playbackTimer = nil
+    }
+
+    private func buildDSPPlaybackEngine(for url: URL) -> Bool {
+        do {
+            let file = try AVAudioFile(forReading: url)
+            let engine = AVAudioEngine()
+            let player = AVAudioPlayerNode()
+            let eq = AVAudioUnitEQ(numberOfBands: 3)
+            let timePitch = AVAudioUnitTimePitch()
+            let environment = AVAudioEnvironmentNode()
+
+            timePitch.rate = playbackRate
+            environment.listenerPosition = AVAudio3DPoint(x: 0, y: 0, z: 0)
+            environment.renderingAlgorithm = .HRTFHQ
+            player.position = AVAudio3DPoint(x: 0, y: 0, z: -1.0)
+
+            engine.attach(player)
+            engine.attach(eq)
+            engine.attach(timePitch)
+            engine.attach(environment)
+
+            let format = file.processingFormat
+            engine.connect(player, to: eq, format: format)
+            engine.connect(eq, to: timePitch, format: format)
+
+            // Mono files route smoothly into AVAudioEnvironmentNode for true HRTF 3D Spatial Audio
+            if format.channelCount == 1 {
+                engine.connect(timePitch, to: environment, format: format)
+                engine.connect(environment, to: engine.mainMixerNode, format: nil)
+            } else {
+                engine.connect(timePitch, to: engine.mainMixerNode, format: format)
+            }
+
+            engine.prepare()
+            try engine.start()
+
+            self.playbackAudioFile = file
+            self.playbackEngine = engine
+            self.playbackNode = player
+            self.playbackEQ = eq
+            self.playbackTimePitch = timePitch
+            self.playbackEnvironment = environment
+            applyPlaybackDSPSettings()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func applyPlaybackDSPSettings() {
+        guard let eq = playbackEQ else { return }
+        let band0 = eq.bands[0] // High-pass rumble filter
+        let band1 = eq.bands[1] // Vocal presence / mud control
+        let band2 = eq.bands[2] // High-frequency hiss filter
+
+        switch playbackEnhancement {
+        case .original:
+            band0.bypass = true
+            band1.bypass = true
+            band2.bypass = true
+            eq.globalGain = 0
+            playbackNode?.position = AVAudio3DPoint(x: 0, y: 0, z: -1.0)
+            playbackEnvironment?.outputVolume = 1.0
+
+        case .voiceFocus:
+            // Cut low-end HVAC/desk rumble, boost vocal intelligibility (2.6 kHz), gentle top hiss roll-off
+            band0.filterType = .highPass
+            band0.frequency = 120
+            band0.bypass = false
+
+            band1.filterType = .parametric
+            band1.frequency = 2600
+            band1.bandwidth = 1.2
+            band1.gain = 5.5
+            band1.bypass = false
+
+            band2.filterType = .lowPass
+            band2.frequency = 7600
+            band2.bypass = false
+            eq.globalGain = 1.5
+            playbackNode?.position = AVAudio3DPoint(x: 0, y: 0, z: -0.8)
+
+        case .noiseReduction:
+            // Stronger background suppression for noisy cafés / transit / fans
+            band0.filterType = .highPass
+            band0.frequency = 165
+            band0.bypass = false
+
+            band1.filterType = .parametric
+            band1.frequency = 480
+            band1.bandwidth = 1.1
+            band1.gain = -3.5
+            band1.bypass = false
+
+            band2.filterType = .highShelf
+            band2.frequency = 5600
+            band2.gain = -9.5
+            band2.bypass = false
+            eq.globalGain = 2.0
+            playbackNode?.position = AVAudio3DPoint(x: 0, y: 0, z: -0.9)
+
+        case .spatialStage:
+            // Clean voice clarity + 3D HRTF spatial stage width
+            band0.filterType = .highPass
+            band0.frequency = 90
+            band0.bypass = false
+
+            band1.filterType = .parametric
+            band1.frequency = 3000
+            band1.bandwidth = 1.4
+            band1.gain = 2.5
+            band1.bypass = false
+
+            band2.bypass = true
+            eq.globalGain = 1.0
+            updateSpatialSpeakerPosition(for: currentSpeakerAtPlayback())
+        }
+    }
+
+    private func currentSpeakerAtPlayback() -> String? {
+        guard let session = currentPlaybackSession else { return nil }
+        return session.transcript.first(where: { playbackTime >= $0.startTime && playbackTime <= $0.endTime })?.speakerId
+    }
+
+    private func updateSpatialSpeakerPosition(for speakerId: String?) {
+        guard playbackEnhancement == .spatialStage, let node = playbackNode else { return }
+        switch speakerId {
+        case "A": node.position = AVAudio3DPoint(x: -1.1, y: 0.1, z: -1.2)
+        case "B": node.position = AVAudio3DPoint(x: 1.1, y: 0.1, z: -1.2)
+        case "C": node.position = AVAudio3DPoint(x: 0.0, y: 0.25, z: -1.5)
+        case "D": node.position = AVAudio3DPoint(x: -0.7, y: -0.1, z: -1.6)
+        default: node.position = AVAudio3DPoint(x: 0.0, y: 0.0, z: -1.1)
+        }
+    }
+
+    private func schedulePlaybackSegment(from seconds: Double) {
+        guard let file = playbackAudioFile, let player = playbackNode else { return }
+        player.stop()
+        let sampleRate = file.processingFormat.sampleRate
+        let startFrame = AVAudioFramePosition(max(0, seconds) * sampleRate)
+        let remainingFrames = file.length - startFrame
+        guard remainingFrames > 0 else { return }
+
+        playbackStartOffset = seconds
+        player.scheduleSegment(
+            file,
+            startingFrame: startFrame,
+            frameCount: AVAudioFrameCount(min(remainingFrames, AVAudioFramePosition(AVAudioFrameCount.max))),
+            at: nil
+        )
+        if playbackEngine?.isRunning == false {
+            try? playbackEngine?.start()
+        }
+        player.play()
     }
 
     private func startPlaybackLoop() {
@@ -317,19 +572,39 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         if playbackTime >= session.duration - 0.1 {
             playbackTime = 0
         }
-        audioPlayer?.currentTime = playbackTime
-        audioPlayer?.rate = playbackRate
-        audioPlayer?.play()
+
+        if playbackNode != nil {
+            playbackTimePitch?.rate = playbackRate
+            applyPlaybackDSPSettings()
+            schedulePlaybackSegment(from: playbackTime)
+        } else if let fallback = audioPlayerFallback {
+            fallback.currentTime = playbackTime
+            fallback.rate = playbackRate
+            fallback.play()
+        }
         isPlaying = true
 
         playbackTimer?.invalidate()
         playbackTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.isPlaying, let session = self.currentPlaybackSession else { return }
-                if let player = self.audioPlayer, player.isPlaying {
+                if let node = self.playbackNode,
+                   let file = self.playbackAudioFile,
+                   let nodeTime = node.lastRenderTime,
+                   let playerTime = node.playerTime(forNodeTime: nodeTime),
+                   playerTime.sampleRate > 0 {
+                    self.playbackTime = min(
+                        session.duration,
+                        self.playbackStartOffset + Double(playerTime.sampleTime) / file.processingFormat.sampleRate
+                    )
+                } else if let player = self.audioPlayerFallback, player.isPlaying {
                     self.playbackTime = player.currentTime
                 } else {
                     self.playbackTime += 0.1 * Double(self.playbackRate)
+                }
+
+                if self.playbackEnhancement == .spatialStage {
+                    self.updateSpatialSpeakerPosition(for: self.currentSpeakerAtPlayback())
                 }
 
                 if self.skipSilenceEnabled {
@@ -337,8 +612,12 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
                        currentSample.kind == .quiet,
                        let nextActive = session.activitySpikes.first(where: { $0.startTime > self.playbackTime + 0.25 }),
                        (nextActive.startTime - self.playbackTime) > 1.2 {
-                        self.playbackTime = max(0, nextActive.startTime - 0.15)
-                        self.audioPlayer?.currentTime = self.playbackTime
+                        let jumpTarget = max(0, nextActive.startTime - 0.15)
+                        self.playbackTime = jumpTarget
+                        self.audioPlayerFallback?.currentTime = jumpTarget
+                        if self.playbackNode != nil {
+                            self.schedulePlaybackSegment(from: jumpTarget)
+                        }
                     }
                 }
 
@@ -358,7 +637,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         return session.activitySamples[idx]
     }
 
-    // MARK: - Private Audio Helpers
+    // MARK: - Private Audio Session & Capture Configuration
 
     private func requestMicPermission() async -> Bool {
         await withCheckedContinuation { continuation in
@@ -368,28 +647,82 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         }
     }
 
-    private func configureBackgroundAudioSession() throws {
+    private func configureBackgroundAudioSession(for mode: AudioCaptureMode) throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(
-            .playAndRecord,
-            mode: .spokenAudio,
-            options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers]
-        )
+
+        switch mode {
+        case .voiceIsolation:
+            // VoiceChat enables Apple's hardware Voice Processing pipeline & AirPods Voice Isolation
+            try session.setCategory(
+                .playAndRecord,
+                mode: .voiceChat,
+                options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers]
+            )
+            try? session.setSupportsMultichannelContent(false)
+
+        case .standard:
+            try session.setCategory(
+                .playAndRecord,
+                mode: .spokenAudio,
+                options: [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP, .mixWithOthers]
+            )
+            try? session.setSupportsMultichannelContent(false)
+
+        case .spatialAudio:
+            // Enable multichannel / stereo polar pattern on iPhone & iPad built-in mic array
+            try session.setCategory(
+                .playAndRecord,
+                mode: .videoRecording,
+                options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers]
+            )
+            try? session.setSupportsMultichannelContent(true)
+            configureStereoPolarPatternIfAvailable(on: session)
+        }
+
         try session.setActive(true, options: .notifyOthersOnDeactivation)
+    }
+
+    private func configureStereoPolarPatternIfAvailable(on session: AVAudioSession) {
+        guard let inputs = session.availableInputs,
+              let builtInMic = inputs.first(where: { $0.portType == .builtInMic }),
+              let dataSources = builtInMic.dataSources else { return }
+
+        if let stereoSource = dataSources.first(where: { $0.supportedPolarPatterns?.contains(.stereo) == true }) {
+            try? stereoSource.setPreferredPolarPattern(.stereo)
+            try? builtInMic.setPreferredDataSource(stereoSource)
+            try? session.setPreferredInput(builtInMic)
+            try? session.setPreferredInputOrientation(.portrait)
+        }
     }
 
     private func configurePlaybackAudioSession() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .spokenAudio)
+        try session.setCategory(
+            .playback,
+            mode: .spokenAudio,
+            options: [.allowAirPlay, .allowBluetoothA2DP]
+        )
+        try? session.setSupportsMultichannelContent(true)
         try session.setActive(true)
     }
 
-    private func startHardwareCapture() throws {
+    private func startHardwareCapture(mode: AudioCaptureMode) throws {
         let input = audioEngine.inputNode
+
+        // Toggle Apple's hardware Voice Processing I/O (echo cancellation + background noise suppression + AGC)
+        if mode == .voiceIsolation {
+            try? input.setVoiceProcessingEnabled(true)
+            input.isVoiceProcessingBypassed = false
+            input.isVoiceProcessingAGCEnabled = true
+        } else {
+            try? input.setVoiceProcessingEnabled(false)
+        }
+
         let format = input.outputFormat(forBus: 0)
         guard format.channelCount > 0 && format.sampleRate > 0 else {
             throw NSError(domain: "ReVoxAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: "No audio input format available"])
         }
+        activeChannelCount = Int(format.channelCount)
 
         let fileName = "revox-\(Int(Date().timeIntervalSince1970)).caf"
         let fileURL = audioDirectoryURL().appendingPathComponent(fileName)
@@ -436,7 +769,6 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
                         rmsDb = -20 + sin(phase * 7.3) * 6
                         peakDb = rmsDb + 5
                         zcr = 0.08
-                        // Alternate simulated male (~122Hz) and female (~218Hz) speakers
                         pitchHz = (Int(phase / 6.0) % 2 == 0) ? 122.0 : 218.0
                     } else if motionWave {
                         rmsDb = -33 + cos(phase * 5.1) * 4
@@ -456,7 +788,6 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
                     pitchHz = self.latestPitchHz
                 }
 
-                // Adapt quiet floor slowly downward / upward during quiet frames
                 if rmsDb < self.noiseFloorDb + 4 {
                     self.noiseFloorDb = self.noiseFloorDb * 0.94 + rmsDb * 0.06
                 }
@@ -464,7 +795,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
                 let snr = rmsDb - self.noiseFloorDb
                 let normalized = min(max((rmsDb + 60.0) / 54.0, 0.04), 1.0)
                 let kind: ActivityKind
-                if snr > 13.0 && zcr >= 0.035 && zcr <= 0.32 {
+                if snr > 13.0 && zcr >= 0.01 && zcr <= 0.35 {
                     kind = .speech
                 } else if snr > 7.5 || (peakDb - rmsDb > 11.0 && snr > 5.0) {
                     kind = .ambientMotion

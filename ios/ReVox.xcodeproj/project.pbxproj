@@ -16,6 +16,9 @@
 		AA0001122D00000100000001 /* YouTubePlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002132D00000100000001 /* YouTubePlayerView.swift */; };
 		AA0001132D00000100000001 /* CallRecordingSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002142D00000100000001 /* CallRecordingSupport.swift */; };
 		AA0001142D00000100000001 /* CallRecordingSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002152D00000100000001 /* CallRecordingSheetView.swift */; };
+		AA0001152D00000100000001 /* PlaceRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002162D00000100000001 /* PlaceRegistry.swift */; };
+		AA0001162D00000100000001 /* LocationCaptureService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002172D00000100000001 /* LocationCaptureService.swift */; };
+		AA0001172D00000100000001 /* PlacesDirectoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002182D00000100000001 /* PlacesDirectoryView.swift */; };
 		AA00010E2D00000100000001 /* PasskeyAccessManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00020F2D00000100000001 /* PasskeyAccessManager.swift */; };
 		AA0001032D00000100000001 /* SpeechTranscriber.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002032D00000100000001 /* SpeechTranscriber.swift */; };
 		AA0001042D00000100000001 /* AudioRecorderEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002042D00000100000001 /* AudioRecorderEngine.swift */; };
@@ -40,6 +43,9 @@
 		AA0002132D00000100000001 /* YouTubePlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubePlayerView.swift; sourceTree = "<group>"; };
 		AA0002142D00000100000001 /* CallRecordingSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallRecordingSupport.swift; sourceTree = "<group>"; };
 		AA0002152D00000100000001 /* CallRecordingSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallRecordingSheetView.swift; sourceTree = "<group>"; };
+		AA0002162D00000100000001 /* PlaceRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaceRegistry.swift; sourceTree = "<group>"; };
+		AA0002172D00000100000001 /* LocationCaptureService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationCaptureService.swift; sourceTree = "<group>"; };
+		AA0002182D00000100000001 /* PlacesDirectoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlacesDirectoryView.swift; sourceTree = "<group>"; };
 		AA00020F2D00000100000001 /* PasskeyAccessManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasskeyAccessManager.swift; sourceTree = "<group>"; };
 		AA0002032D00000100000001 /* SpeechTranscriber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechTranscriber.swift; sourceTree = "<group>"; };
 		AA0002042D00000100000001 /* AudioRecorderEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRecorderEngine.swift; sourceTree = "<group>"; };
@@ -101,6 +107,7 @@
 				AA00020E2D00000100000001 /* VoiceDiarizer.swift */,
 				AA0002102D00000100000001 /* VoicePersonRegistry.swift */,
 				AA0002122D00000100000001 /* YouTubeInputImporter.swift */,
+				AA0002162D00000100000001 /* PlaceRegistry.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -114,6 +121,7 @@
 				AA0002062D00000100000001 /* LANRemoteServer.swift */,
 				AA00020F2D00000100000001 /* PasskeyAccessManager.swift */,
 				AA0002142D00000100000001 /* CallRecordingSupport.swift */,
+				AA0002172D00000100000001 /* LocationCaptureService.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -129,6 +137,7 @@
 				AA0002112D00000100000001 /* PeopleDirectoryView.swift */,
 				AA0002132D00000100000001 /* YouTubePlayerView.swift */,
 				AA0002152D00000100000001 /* CallRecordingSheetView.swift */,
+				AA0002182D00000100000001 /* PlacesDirectoryView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -214,6 +223,9 @@
 				AA0001122D00000100000001 /* YouTubePlayerView.swift in Sources */,
 				AA0001132D00000100000001 /* CallRecordingSupport.swift in Sources */,
 				AA0001142D00000100000001 /* CallRecordingSheetView.swift in Sources */,
+				AA0001152D00000100000001 /* PlaceRegistry.swift in Sources */,
+				AA0001162D00000100000001 /* LocationCaptureService.swift in Sources */,
+				AA0001172D00000100000001 /* PlacesDirectoryView.swift in Sources */,
 				AA00010E2D00000100000001 /* PasskeyAccessManager.swift in Sources */,
 				AA0001032D00000100000001 /* SpeechTranscriber.swift in Sources */,
 				AA0001042D00000100000001 /* AudioRecorderEngine.swift in Sources */,

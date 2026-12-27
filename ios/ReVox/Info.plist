@@ -48,6 +48,8 @@
 	<string>ReVox uses Face ID / Passkey authorization to protect and unlock private recordings before playback.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>ReVox uses the local network to let your ReVox Webapp Remote and MCP Pages control recording and inspect transcripts on the same Wi-Fi.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>ReVox optionally tags recordings with your venue and city so you can browse and search recordings on a map by place, just like a photo library.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>ReVox records audio in foreground, dark-screen stealth mode, and background to build searchable transcripts and visual activity timelines.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

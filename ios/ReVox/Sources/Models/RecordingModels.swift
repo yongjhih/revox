@@ -16,6 +16,110 @@ public enum RecordingSourceKind: String, Codable, CaseIterable, Sendable {
     }
 }
 
+public enum AudioCaptureMode: String, Codable, CaseIterable, Sendable {
+    case standard = "standard"
+    case voiceIsolation = "voice_isolation"
+    case spatialAudio = "spatial_audio"
+
+    public var title: String {
+        switch self {
+        case .standard: return "Standard"
+        case .voiceIsolation: return "Voice Focus"
+        case .spatialAudio: return "Spatial Audio"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .standard: return "Natural acoustic balance"
+        case .voiceIsolation: return "Hardware voice isolation & background noise reduction"
+        case .spatialAudio: return "Stereo / multichannel directional capture"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .standard: return "waveform"
+        case .voiceIsolation: return "person.wave.2.fill"
+        case .spatialAudio: return "spatial.audio"
+        }
+    }
+}
+
+public enum PlaybackEnhancementMode: String, Codable, CaseIterable, Sendable {
+    case original = "original"
+    case voiceFocus = "voice_focus"
+    case noiseReduction = "noise_reduction"
+    case spatialStage = "spatial_stage"
+
+    public var title: String {
+        switch self {
+        case .original: return "Original"
+        case .voiceFocus: return "Voice Focus"
+        case .noiseReduction: return "Denoise"
+        case .spatialStage: return "Spatial 3D"
+        }
+    }
+}
+
+public struct RecordingLocation: Codable, Hashable, Sendable {
+    public var latitude: Double
+    public var longitude: Double
+    public var placeName: String
+    public var locality: String
+    public var administrativeArea: String?
+    public var country: String?
+    public var capturedAt: Date
+
+    public init(
+        latitude: Double,
+        longitude: Double,
+        placeName: String,
+        locality: String,
+        administrativeArea: String? = nil,
+        country: String? = nil,
+        capturedAt: Date = Date()
+    ) {
+        self.latitude = latitude
+        self.longitude = longitude
+        self.placeName = placeName
+        self.locality = locality
+        self.administrativeArea = administrativeArea
+        self.country = country
+        self.capturedAt = capturedAt
+    }
+
+    public var shortDisplayName: String {
+        let p = placeName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let l = locality.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !p.isEmpty && !l.isEmpty && !p.localizedCaseInsensitiveContains(l) {
+            return "\(p) · \(l)"
+        }
+        return !p.isEmpty ? p : (!l.isEmpty ? l : String(format: "%.4f, %.4f", latitude, longitude))
+    }
+}
+
+public struct PlaceCluster: Codable, Identifiable, Hashable, Sendable {
+    public let id: String
+    public var placeName: String
+    public var locality: String
+    public var country: String?
+    public var latitude: Double
+    public var longitude: Double
+    public var sessionIds: [String]
+    public var totalDuration: Double
+    public var lastRecordedAt: Date
+
+    public var sessionCount: Int { sessionIds.count }
+
+    public var displayTitle: String {
+        if !placeName.isEmpty && !locality.isEmpty && !placeName.localizedCaseInsensitiveContains(locality) {
+            return "\(placeName) · \(locality)"
+        }
+        return !placeName.isEmpty ? placeName : locality
+    }
+}
+
 public enum ActivityKind: String, Codable, CaseIterable, Sendable {
     case quiet
     case ambientMotion = "motion"
@@ -202,6 +306,9 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
     public var isSample: Bool
     public var deviceName: String
     public var sourceKind: RecordingSourceKind
+    public var audioCaptureMode: AudioCaptureMode
+    public var channelCount: Int
+    public var location: RecordingLocation?
     public var youtubeVideoId: String?
     public var youtubeUrl: String?
     public var isPasskeyProtected: Bool
@@ -221,6 +328,9 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
         isSample: Bool = false,
         deviceName: String = "iPhone",
         sourceKind: RecordingSourceKind = .microphone,
+        audioCaptureMode: AudioCaptureMode = .standard,
+        channelCount: Int = 1,
+        location: RecordingLocation? = nil,
         youtubeVideoId: String? = nil,
         youtubeUrl: String? = nil,
         isPasskeyProtected: Bool = false,
@@ -239,6 +349,9 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
         self.isSample = isSample
         self.deviceName = deviceName
         self.sourceKind = sourceKind
+        self.audioCaptureMode = audioCaptureMode
+        self.channelCount = max(1, channelCount)
+        self.location = location
         self.youtubeVideoId = youtubeVideoId
         self.youtubeUrl = youtubeUrl
         self.isPasskeyProtected = isPasskeyProtected
@@ -247,6 +360,37 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
         self.activitySamples = activitySamples
         self.transcript = transcript
         self.bookmarks = bookmarks
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, createdAt, duration, audioFileName, localeIdentifier, isSample
+        case deviceName, sourceKind, audioCaptureMode, channelCount, location
+        case youtubeVideoId, youtubeUrl, isPasskeyProtected, passkeyCredentialId
+        case speakers, activitySamples, transcript, bookmarks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        duration = try c.decode(Double.self, forKey: .duration)
+        audioFileName = try c.decodeIfPresent(String.self, forKey: .audioFileName)
+        localeIdentifier = try c.decodeIfPresent(String.self, forKey: .localeIdentifier) ?? "zh-TW"
+        isSample = try c.decodeIfPresent(Bool.self, forKey: .isSample) ?? false
+        deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? "iPhone"
+        sourceKind = try c.decodeIfPresent(RecordingSourceKind.self, forKey: .sourceKind) ?? .microphone
+        audioCaptureMode = try c.decodeIfPresent(AudioCaptureMode.self, forKey: .audioCaptureMode) ?? .standard
+        channelCount = max(1, try c.decodeIfPresent(Int.self, forKey: .channelCount) ?? 1)
+        location = try c.decodeIfPresent(RecordingLocation.self, forKey: .location)
+        youtubeVideoId = try c.decodeIfPresent(String.self, forKey: .youtubeVideoId)
+        youtubeUrl = try c.decodeIfPresent(String.self, forKey: .youtubeUrl)
+        isPasskeyProtected = try c.decodeIfPresent(Bool.self, forKey: .isPasskeyProtected) ?? false
+        passkeyCredentialId = try c.decodeIfPresent(String.self, forKey: .passkeyCredentialId)
+        speakers = try c.decodeIfPresent([SpeakerProfile].self, forKey: .speakers) ?? []
+        activitySamples = try c.decodeIfPresent([ActivitySample].self, forKey: .activitySamples) ?? []
+        transcript = try c.decodeIfPresent([TranscriptSegment].self, forKey: .transcript) ?? []
+        bookmarks = try c.decodeIfPresent([BookmarkMarker].self, forKey: .bookmarks) ?? []
     }
 
     public var participantSummary: ParticipantSummary {
@@ -381,9 +525,52 @@ public struct RecorderStateSnapshot: Codable, Sendable {
     public let isPlaying: Bool
     public let livePartialTranscript: String
     public let localeIdentifier: String
+    public let audioCaptureMode: AudioCaptureMode
     public let lanAddress: String
     public let lanPort: Int
     public let connectedClients: Int
+
+    public init(
+        deviceName: String,
+        deviceClass: String,
+        isRecording: Bool,
+        isPaused: Bool,
+        isStealthActive: Bool,
+        elapsed: Double,
+        currentLevel: Double,
+        currentActivity: ActivityKind,
+        currentSpeakerId: String?,
+        detectedSpeakerCount: Int,
+        activeSessionId: String?,
+        playbackTime: Double,
+        isPlaying: Bool,
+        livePartialTranscript: String,
+        localeIdentifier: String,
+        audioCaptureMode: AudioCaptureMode = .standard,
+        lanAddress: String,
+        lanPort: Int,
+        connectedClients: Int
+    ) {
+        self.deviceName = deviceName
+        self.deviceClass = deviceClass
+        self.isRecording = isRecording
+        self.isPaused = isPaused
+        self.isStealthActive = isStealthActive
+        self.elapsed = elapsed
+        self.currentLevel = currentLevel
+        self.currentActivity = currentActivity
+        self.currentSpeakerId = currentSpeakerId
+        self.detectedSpeakerCount = detectedSpeakerCount
+        self.activeSessionId = activeSessionId
+        self.playbackTime = playbackTime
+        self.isPlaying = isPlaying
+        self.livePartialTranscript = livePartialTranscript
+        self.localeIdentifier = localeIdentifier
+        self.audioCaptureMode = audioCaptureMode
+        self.lanAddress = lanAddress
+        self.lanPort = lanPort
+        self.connectedClients = connectedClients
+    }
 }
 
 public enum TimecodeFormatter {

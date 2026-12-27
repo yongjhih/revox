@@ -184,6 +184,8 @@
         title: 'Q4 Architecture Review (Sample)',
         duration: 210,
         deviceName: 'iPhone Duo (Sample)',
+        audioCaptureMode: 'voice_isolation',
+        location: { placeName: 'Xinyi District Office', locality: 'Taipei', country: 'Taiwan', latitude: 25.0339, longitude: 121.5645 },
         isSample: true,
         isPasskeyProtected: false,
         locale: 'zh-TW',
@@ -216,6 +218,8 @@
         title: 'Field Interview — Taipei (Sample)',
         duration: 185,
         deviceName: 'iPhone 18 Pro (Sample)',
+        audioCaptureMode: 'voice_isolation',
+        location: { placeName: 'Yongkang Cafe', locality: "Da'an, Taipei", country: 'Taiwan', latitude: 25.0329, longitude: 121.5297 },
         isSample: true,
         isPasskeyProtected: true,
         locale: 'zh-TW',
@@ -443,6 +447,85 @@
             locked: Boolean(s.isPasskeyProtected)
           }));
           return { source: 'standalone-sample', query: person, recordings: matches };
+        }
+      },
+      {
+        name: 'list_places',
+        description: 'List all geographic places where recordings were captured (venue, city, coordinates, and recording counts), like a Google Photos Places album.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: {
+              type: 'string',
+              description: 'Optional filter by venue name, district, city, or country'
+            }
+          },
+          additionalProperties: false
+        },
+        annotations: {
+          title: 'List Recording Places',
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false
+        },
+        async execute(input = {}, { signal } = {}) {
+          const viaStudio = await callOpenStudioTab('list_places', input, signal);
+          if (viaStudio) return viaStudio;
+          if (lanBaseUrl) {
+            return callLanApi('/api/places', 'GET', null, signal);
+          }
+          const q = String(input.query || '').toLowerCase();
+          const places = FALLBACK_SESSIONS
+            .filter((s) => s.location)
+            .map((s) => ({
+              id: `place-${s.location.placeName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+              ...s.location,
+              sessionCount: 1,
+              sessionIds: [s.id]
+            }))
+            .filter((p) => !q || p.placeName.toLowerCase().includes(q) || p.locality.toLowerCase().includes(q));
+          return { source: 'standalone-sample', totalPlaces: places.length, places };
+        }
+      },
+      {
+        name: 'find_recordings_by_place',
+        description: 'Find all recordings captured at a specific place, venue, district, or city.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            place: {
+              type: 'string',
+              description: 'Venue name, city, district, or place ID (e.g. Taipei, Xinyi, Yongkang Cafe)'
+            }
+          },
+          required: ['place'],
+          additionalProperties: false
+        },
+        annotations: {
+          title: 'Find Recordings by Place',
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false
+        },
+        async execute({ place }, { signal } = {}) {
+          const viaStudio = await callOpenStudioTab('find_recordings_by_place', { place }, signal);
+          if (viaStudio) return viaStudio;
+          const q = String(place || '').toLowerCase();
+          const recordings = FALLBACK_SESSIONS
+            .filter((s) => s.location && (
+              s.location.placeName.toLowerCase().includes(q) ||
+              s.location.locality.toLowerCase().includes(q)
+            ))
+            .map((s) => ({
+              sessionId: s.id,
+              title: s.title,
+              duration: s.duration,
+              location: s.location,
+              locked: Boolean(s.isPasskeyProtected)
+            }));
+          return { source: 'standalone-sample', query: place, found: recordings.length > 0, recordings };
         }
       },
       {

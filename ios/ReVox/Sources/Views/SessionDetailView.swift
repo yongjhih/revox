@@ -1,3 +1,4 @@
+import MapKit
 import SwiftUI
 
 public struct SessionDetailView: View {
@@ -10,6 +11,8 @@ public struct SessionDetailView: View {
     @State private var filter: TimelineActivityFilter = .all
     @State private var selectedSpeakerId: String? = nil
     @State private var showExportSheet: Bool = false
+    @State private var showEditPlaceAlert: Bool = false
+    @State private var draftPlaceName: String = ""
     @State private var ytSeekTrigger: Int = 0
     @State private var showYouTubeVideo: Bool = true
 
@@ -192,26 +195,90 @@ public struct SessionDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 // Header metadata
-                HStack(spacing: 8) {
-                    if session.isSample {
-                        Text("Sample")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(.secondary.opacity(0.16), in: Capsule())
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        if session.isSample {
+                            Text("Sample")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(.secondary.opacity(0.16), in: Capsule())
+                        }
+                        Label(
+                            session.channelCount >= 2 ? "\(session.audioCaptureMode.title) · \(session.channelCount)ch" : session.audioCaptureMode.title,
+                            systemImage: session.audioCaptureMode == .spatialAudio ? "airpodspro" : "waveform"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+
+                        if session.isPasskeyProtected {
+                            Label("Passkey Unlocked", systemImage: "lock.open.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tint)
+                        }
+                        Spacer()
+                        Text("\(Int(session.speechRatio * 100))% speech")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
-                    if session.isPasskeyProtected {
-                        Label("Passkey Unlocked", systemImage: "lock.open.fill")
+
+                    // Recording Location Card (Google Photos-style venue pin)
+                    HStack(spacing: 10) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .foregroundStyle(Color(red: 0.84, green: 0.23, blue: 0.18))
+                        if let loc = session.location {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(loc.shortDisplayName)
+                                    .font(.caption.weight(.semibold))
+                                Text(String(format: "%.4f, %.4f", loc.latitude, loc.longitude))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Edit") {
+                                draftPlaceName = loc.placeName
+                                showEditPlaceAlert = true
+                            }
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tint)
+                        } else {
+                            Text("No location tagged")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Add Place") {
+                                draftPlaceName = ""
+                                showEditPlaceAlert = true
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
                     }
-                    Text(session.deviceName)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("\(Int(session.speechRatio * 100))% speech")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .alert("Tag Recording Place", isPresented: $showEditPlaceAlert) {
+                    TextField("Venue or Room (e.g. Taipei Studio)", text: $draftPlaceName)
+                    Button("Cancel", role: .cancel) {}
+                    Button("Save") {
+                        let trimmed = draftPlaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        let base = session.location
+                        store.updateLocation(
+                            sessionId: session.id,
+                            location: RecordingLocation(
+                                latitude: base?.latitude ?? 25.0339,
+                                longitude: base?.longitude ?? 121.5645,
+                                placeName: trimmed,
+                                locality: base?.locality ?? "Custom Place",
+                                administrativeArea: base?.administrativeArea,
+                                country: base?.country
+                            )
+                        )
+                    }
+                } message: {
+                    Text("Label where this recording was captured so it groups neatly in the Places map.")
                 }
 
                 // Inline synchronized YouTube test input player when session originates from a YouTube URL
@@ -282,6 +349,30 @@ public struct SessionDetailView: View {
                         )
                     }
                 )
+
+                // Real-time Playback Enhancement (Voice Focus / Noise Reduction / Spatial 3D HRTF)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Playback DSP & Spatial", systemImage: "slider.horizontal.3")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(recorder.playbackEnhancement.title)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.tint)
+                    }
+
+                    Picker("Playback Audio Enhancement", selection: Binding(
+                        get: { recorder.playbackEnhancement },
+                        set: { recorder.setPlaybackEnhancement($0) }
+                    )) {
+                        ForEach(PlaybackEnhancementMode.allCases, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(12)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                 // Speaker Diarization & Participant Summary Strip (A, B, C... + 男/女/中性)
                 if !session.speakers.isEmpty {

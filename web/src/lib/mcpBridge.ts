@@ -1,3 +1,9 @@
+import {
+  clusterPlaces,
+  findRecordingsByPlace,
+  formatLocationLabel,
+  searchPlaces,
+} from "@/lib/placeRegistry"
 import { computeActivitySpikes, formatTimecode } from "@/lib/sampleSessions"
 import { summarizeParticipants } from "@/lib/voiceDiarizer"
 import {
@@ -100,6 +106,17 @@ export function attachReVoxMcpBridge(handlers: McpBridgeHandlers): () => void {
               duration: s.duration,
               durationFormatted: formatTimecode(s.duration),
               deviceName: s.deviceName,
+              audioCaptureMode: s.audioCaptureMode ?? "standard",
+              channelCount: s.channelCount ?? 1,
+              location: s.location
+                ? {
+                    label: formatLocationLabel(s.location),
+                    placeName: s.location.placeName,
+                    locality: s.location.locality,
+                    latitude: s.location.latitude,
+                    longitude: s.location.longitude,
+                  }
+                : null,
               isSample: s.isSample,
               isPasskeyProtected: Boolean(s.isPasskeyProtected),
               isLocked: checkLocked(s),
@@ -215,6 +232,70 @@ export function attachReVoxMcpBridge(handlers: McpBridgeHandlers): () => void {
                 meanPitchHz: person.meanPitchHz,
               },
               recordings: enriched,
+            },
+          })
+          break
+        }
+
+        case "list_places": {
+          const query = String(input.query ?? "").trim()
+          const allPlaces = clusterPlaces(sessions)
+          const matched = searchPlaces(query, allPlaces)
+          handlers.onToolExecuted(
+            "list_places",
+            `Returned ${matched.length} recording places`
+          )
+          respond({
+            ok: true,
+            result: {
+              query,
+              totalPlaces: matched.length,
+              places: matched.map((p) => ({
+                id: p.id,
+                placeName: p.placeName,
+                locality: p.locality,
+                country: p.country ?? null,
+                latitude: p.latitude,
+                longitude: p.longitude,
+                sessionCount: p.sessionIds.length,
+                sessionIds: p.sessionIds,
+                totalDuration: p.totalDuration,
+              })),
+            },
+          })
+          break
+        }
+
+        case "find_recordings_by_place": {
+          const query = String(input.place ?? input.query ?? "").trim()
+          const found = findRecordingsByPlace(query, sessions)
+          if (!found.place) {
+            respond({
+              ok: true,
+              result: { query, found: false, recordings: [] },
+            })
+            return
+          }
+          handlers.onToolExecuted(
+            "find_recordings_by_place",
+            `${found.place.placeName} -> ${found.recordings.length} recordings`
+          )
+          respond({
+            ok: true,
+            result: {
+              query,
+              found: true,
+              place: found.place,
+              recordings: found.recordings.map((s) => ({
+                sessionId: s.id,
+                title: s.title,
+                duration: s.duration,
+                durationFormatted: formatTimecode(s.duration),
+                audioCaptureMode: s.audioCaptureMode ?? "standard",
+                locked: checkLocked(s),
+                participantSummary: summarizeParticipants(s.speakers ?? [])
+                  .conciseLabel,
+              })),
             },
           })
           break

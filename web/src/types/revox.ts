@@ -4,6 +4,39 @@ export type RecordingSourceKind =
   | "youtube"
   | "imported_audio"
 
+export type AudioCaptureMode =
+  | "standard"
+  | "voice_isolation"
+  | "spatial_audio"
+
+export type PlaybackEnhancementMode =
+  | "original"
+  | "voice_focus"
+  | "noise_reduction"
+  | "spatial_stage"
+
+export interface RecordingLocation {
+  latitude: number
+  longitude: number
+  placeName: string
+  locality: string
+  administrativeArea?: string | null
+  country?: string | null
+  capturedAt: string
+}
+
+export interface PlaceCluster {
+  id: string
+  placeName: string
+  locality: string
+  country?: string | null
+  latitude: number
+  longitude: number
+  sessionIds: string[]
+  totalDuration: number
+  lastRecordedAt: string
+}
+
 export type ActivityKind = "quiet" | "motion" | "speech"
 
 export type VoiceGenderEstimate = "male" | "female" | "neutral"
@@ -101,6 +134,9 @@ export interface RecordingSession {
   isSample: boolean
   deviceName: string
   sourceKind?: RecordingSourceKind
+  audioCaptureMode?: AudioCaptureMode
+  channelCount?: number
+  location?: RecordingLocation | null
   youtubeVideoId?: string | null
   youtubeUrl?: string | null
   isPasskeyProtected?: boolean
@@ -127,6 +163,7 @@ export interface RecorderStateSnapshot {
   isPlaying: boolean
   livePartialTranscript: string
   localeIdentifier: string
+  audioCaptureMode?: AudioCaptureMode
   lanAddress: string
   lanPort: number
   connectedClients: number

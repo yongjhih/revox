@@ -21,6 +21,7 @@ public final class LANRemoteServer: ObservableObject {
     public var snapshotProvider: (() -> RecorderStateSnapshot)?
     public var sessionsProvider: (() -> [RecordingSession])?
     public var peopleProvider: (() -> [VoicePerson])?
+    public var placesProvider: (() -> [PlaceCluster])?
     public var searchProvider: ((String) -> [[String: Any]])?
     public var onRenamePerson: ((String, String) -> Void)?
     public var onStartRecording: ((String?, String?, Bool?) async -> Void)?
@@ -227,6 +228,11 @@ public final class LANRemoteServer: ObservableObject {
 
         case ("GET", "/api/people"):
             let list = peopleProvider?() ?? []
+            let data = (try? JSONEncoder.revox.encode(list)) ?? Data("[]".utf8)
+            sendHTTP(connection: connection, status: "200 OK", body: data)
+
+        case ("GET", "/api/places"):
+            let list = placesProvider?() ?? []
             let data = (try? JSONEncoder.revox.encode(list)) ?? Data("[]".utf8)
             sendHTTP(connection: connection, status: "200 OK", body: data)
 
