@@ -1,5 +1,21 @@
 import Foundation
 
+public enum RecordingSourceKind: String, Codable, CaseIterable, Sendable {
+    case microphone = "mic"
+    case phoneCall = "phone_call"
+    case youtube = "youtube"
+    case importedAudio = "imported_audio"
+
+    public var label: String {
+        switch self {
+        case .microphone: return "Mic"
+        case .phoneCall: return "Phone Call"
+        case .youtube: return "YouTube"
+        case .importedAudio: return "Imported"
+        }
+    }
+}
+
 public enum ActivityKind: String, Codable, CaseIterable, Sendable {
     case quiet
     case ambientMotion = "motion"
@@ -185,6 +201,7 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
     public var localeIdentifier: String
     public var isSample: Bool
     public var deviceName: String
+    public var sourceKind: RecordingSourceKind
     public var youtubeVideoId: String?
     public var youtubeUrl: String?
     public var isPasskeyProtected: Bool
@@ -203,6 +220,7 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
         localeIdentifier: String = "zh-TW",
         isSample: Bool = false,
         deviceName: String = "iPhone",
+        sourceKind: RecordingSourceKind = .microphone,
         youtubeVideoId: String? = nil,
         youtubeUrl: String? = nil,
         isPasskeyProtected: Bool = false,
@@ -220,6 +238,7 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
         self.localeIdentifier = localeIdentifier
         self.isSample = isSample
         self.deviceName = deviceName
+        self.sourceKind = sourceKind
         self.youtubeVideoId = youtubeVideoId
         self.youtubeUrl = youtubeUrl
         self.isPasskeyProtected = isPasskeyProtected

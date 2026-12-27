@@ -326,6 +326,7 @@ public enum YouTubeInputImporter {
             localeIdentifier: "zh-TW",
             isSample: false,
             deviceName: "YouTube · \(channelName)",
+            sourceKind: .youtube,
             youtubeVideoId: parsed.videoId,
             youtubeUrl: parsed.canonicalUrl,
             isPasskeyProtected: isPasskeyProtected,

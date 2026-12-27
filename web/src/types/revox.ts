@@ -1,3 +1,9 @@
+export type RecordingSourceKind =
+  | "mic"
+  | "phone_call"
+  | "youtube"
+  | "imported_audio"
+
 export type ActivityKind = "quiet" | "motion" | "speech"
 
 export type VoiceGenderEstimate = "male" | "female" | "neutral"
@@ -94,6 +100,7 @@ export interface RecordingSession {
   localeIdentifier: string
   isSample: boolean
   deviceName: string
+  sourceKind?: RecordingSourceKind
   youtubeVideoId?: string | null
   youtubeUrl?: string | null
   isPasskeyProtected?: boolean

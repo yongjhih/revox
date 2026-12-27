@@ -29,6 +29,8 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     private var audioFile: AVAudioFile?
     private var activeFileName: String?
     private var activeSessionTitle: String = ""
+    private var activeSourceKind: RecordingSourceKind = .microphone
+    private var activeLockWithPasskey: Bool = false
     private var recordingStartDate: Date?
     private var sampleTimer: Timer?
     private var playbackTimer: Timer?
@@ -99,7 +101,12 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         return dir
     }
 
-    public func startRecording(title: String? = nil, localeIdentifier: String = "zh-TW") async {
+    public func startRecording(
+        title: String? = nil,
+        localeIdentifier: String = "zh-TW",
+        sourceKind: RecordingSourceKind = .microphone,
+        lockWithPasskey: Bool = false
+    ) async {
         guard !isRecording else { return }
         stopPlayback()
         lastError = nil
@@ -111,6 +118,8 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         let sessionTitle = (title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? Self.defaultTitle()
         activeSessionTitle = sessionTitle
+        activeSourceKind = sourceKind
+        activeLockWithPasskey = lockWithPasskey
         elapsed = 0
         liveSamples = []
         liveSegments = []
@@ -204,8 +213,9 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
             audioFileName: activeFileName,
             localeIdentifier: transcriber.localeIdentifier,
             isSample: false,
-            deviceName: UIDevice.current.name,
-            isPasskeyProtected: false,
+            deviceName: activeSourceKind == .phoneCall ? "Speakerphone Call" : UIDevice.current.name,
+            sourceKind: activeSourceKind,
+            isPasskeyProtected: activeLockWithPasskey,
             speakers: detectedSpeakers,
             activitySamples: liveSamples.isEmpty ? [ActivitySample(id: 0, time: 0, rmsDb: -55, peakDb: -50, level: 0.08, kind: .quiet)] : liveSamples,
             transcript: liveSegments,

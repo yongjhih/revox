@@ -23,6 +23,7 @@ import {
   ActivityTimeline,
   type ActivityFilter,
 } from "@/components/ActivityTimeline"
+import { CallImportDialog } from "@/components/CallImportDialog"
 import { RemoteInspector } from "@/components/RemoteInspector"
 import { TranscriptLedger } from "@/components/TranscriptLedger"
 import { YouTubeImportDialog } from "@/components/YouTubeImportDialog"
@@ -583,6 +584,20 @@ export function App() {
     )
   }, [filterPersonId, sessions])
 
+  const handleImportCallSession = React.useCallback(
+    (session: RecordingSession) => {
+      const reconciled = applyReconciledSessions([session, ...sessions])
+      const imported = reconciled.sessions[0]
+      setActiveSessionId(imported.id)
+      setSelectedSpeakerId(null)
+      setPasskeyError(null)
+      setIsPlaying(false)
+      setCurrentTime(0)
+      appendMcpLog("import_call_audio", `Imported ${imported.title}`, "remote-ui")
+    },
+    [appendMcpLog, applyReconciledSessions, sessions]
+  )
+
   const handleImportYouTubeSession = React.useCallback(
     (session: RecordingSession, startSeconds: number) => {
       const reconciled = applyReconciledSessions([session, ...sessions])
@@ -968,6 +983,7 @@ export function App() {
         </Button>
 
         <YouTubeImportDialog onImportSession={handleImportYouTubeSession} />
+        <CallImportDialog onImportedCall={handleImportCallSession} />
       </div>
 
       {voicePeople.length > 0 ? (

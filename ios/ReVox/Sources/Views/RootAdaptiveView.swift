@@ -9,6 +9,7 @@ public struct RootAdaptiveView: View {
     @StateObject private var recorder = AudioRecorderEngine()
     @StateObject private var server = LANRemoteServer()
     @StateObject private var passkeyManager = PasskeyAccessManager()
+    @StateObject private var callMonitor = CallMonitorService()
 
     @State private var isStealthPresented: Bool = false
     @State private var stealthFaceMode: StealthFaceMode = .pureBlack
@@ -17,6 +18,8 @@ public struct RootAdaptiveView: View {
     @State private var showRemoteSheetInSplit: Bool = false
     @State private var showPeopleSheetInSplit: Bool = false
     @State private var showYouTubeImportSheet: Bool = false
+    @State private var showCallSheet: Bool = false
+    @State private var pausedByPhoneCall: Bool = false
     @State private var filterPersonId: String? = nil
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
 
@@ -34,6 +37,11 @@ public struct RootAdaptiveView: View {
                             .navigationTitle("ReVox")
                             .toolbar {
                                 ToolbarItemGroup(placement: .topBarTrailing) {
+                                    Button {
+                                        showCallSheet = true
+                                    } label: {
+                                        Label("Phone Call", systemImage: "phone.badge.waveform.fill")
+                                    }
                                     Button {
                                         showYouTubeImportSheet = true
                                     } label: {
@@ -112,7 +120,12 @@ public struct RootAdaptiveView: View {
                             libraryListView(isSplitView: false)
                                 .navigationTitle("Library")
                                 .toolbar {
-                                    ToolbarItem(placement: .topBarTrailing) {
+                                    ToolbarItemGroup(placement: .topBarTrailing) {
+                                        Button {
+                                            showCallSheet = true
+                                        } label: {
+                                            Label("Phone Call", systemImage: "phone.badge.waveform.fill")
+                                        }
                                         Button {
                                             showYouTubeImportSheet = true
                                         } label: {
@@ -150,6 +163,31 @@ public struct RootAdaptiveView: View {
                 }
             }
         }
+        .sheet(isPresented: $showCallSheet) {
+            CallRecordingSheetView(
+                callMonitor: callMonitor,
+                recorder: recorder,
+                localeIdentifier: localeIdentifier,
+                onImportedSession: { session in
+                    store.add(session)
+                    if session.isPasskeyProtected {
+                        passkeyManager.lock(sessionId: session.id)
+                    }
+                },
+                onStartSpeakerphoneCallCapture: { title, lockWithPasskey in
+                    Task {
+                        await recorder.startRecording(
+                            title: title,
+                            localeIdentifier: localeIdentifier,
+                            sourceKind: .phoneCall,
+                            lockWithPasskey: lockWithPasskey
+                        )
+                        isStealthPresented = true
+                        server.broadcastSnapshot()
+                    }
+                }
+            )
+        }
         .sheet(isPresented: $showYouTubeImportSheet) {
             YouTubeImportSheetView { session, startSeconds in
                 store.add(session)
@@ -184,6 +222,22 @@ public struct RootAdaptiveView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 passkeyManager.lockAll()
+            }
+        }
+        .onOpenURL { incomingURL in
+            // Supports iOS Share / Open-In directly from Apple Notes / Voice Memos (iOS 18+ Phone Call Recordings)
+            guard incomingURL.isFileURL else { return }
+            Task {
+                if let imported = try? await CallAudioAnalyzer.importCallAudioFile(
+                    from: incomingURL,
+                    destinationDir: recorder.audioDirectoryURL(),
+                    title: nil,
+                    localeIdentifier: localeIdentifier,
+                    lockWithPasskey: true
+                ) {
+                    store.add(imported)
+                    passkeyManager.lock(sessionId: imported.id)
+                }
             }
         }
     }
@@ -357,6 +411,14 @@ public struct RootAdaptiveView: View {
                             .frame(maxWidth: .infinity, minHeight: 48)
                     }
                     .buttonStyle(.bordered)
+                    Button {
+                        showCallSheet = true
+                    } label: {
+                        Label("Phone Call Import / Speakerphone Mode", systemImage: "phone.badge.waveform.fill")
+                            .font(.subheadline.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
                 }
             }
             .padding()
@@ -494,6 +556,16 @@ public struct RootAdaptiveView: View {
     // MARK: - Wire LAN Bridge Callbacks
 
     private func wireBridge() {
+        callMonitor.onCallStateChanged = { isOnCall in
+            if isOnCall && recorder.isRecording && !recorder.isPaused {
+                recorder.pauseRecording()
+                pausedByPhoneCall = true
+            } else if !isOnCall && pausedByPhoneCall && recorder.isRecording && recorder.isPaused {
+                pausedByPhoneCall = false
+                recorder.resumeRecording()
+            }
+        }
+
         recorder.onTelemetryTick = {
             server.broadcastSnapshot()
         }
