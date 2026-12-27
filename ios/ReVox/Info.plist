@@ -26,6 +26,8 @@
 	<array>
 		<string>_revox._tcp</string>
 	</array>
+	<key>NSFaceIDUsageDescription</key>
+	<string>ReVox uses Face ID / Passkey authorization to protect and unlock private recordings before playback.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>ReVox uses the local network to let your ReVox Webapp Remote and MCP Pages control recording and inspect transcripts on the same Wi-Fi.</string>
 	<key>NSMicrophoneUsageDescription</key>

@@ -4,6 +4,9 @@ import {
   CpuIcon,
   DownloadIcon,
   EyeOffIcon,
+  KeyRoundIcon,
+  LockIcon,
+  LockOpenIcon,
   MenuIcon,
   MicIcon,
   MoonIcon,
@@ -13,6 +16,7 @@ import {
   SlidersHorizontalIcon,
   SquareIcon,
   SunIcon,
+  UsersIcon,
 } from "lucide-react"
 
 import {
@@ -44,6 +48,11 @@ import {
 } from "@/components/ui/sheet"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { attachReVoxMcpBridge } from "@/lib/mcpBridge"
+import {
+  isWebAuthnPasskeySupported,
+  registerPasskeyForSession,
+  verifyPasskeyForSession,
+} from "@/lib/passkeyAuth"
 import { BrowserLocalRecorder, ReVoxLanClient } from "@/lib/revoxClient"
 import {
   SAMPLE_SESSIONS,
@@ -52,12 +61,14 @@ import {
   formatTimecode,
 } from "@/lib/sampleSessions"
 import { cn } from "@/lib/utils"
+import { summarizeParticipants } from "@/lib/voiceDiarizer"
 import type {
   ActivityKind,
   ActivitySample,
   ConnectionMode,
   McpToolLogEntry,
   RecordingSession,
+  SpeakerProfile,
   TranscriptSegment,
 } from "@/types/revox"
 
@@ -77,6 +88,16 @@ export function App() {
   const [activityFilter, setActivityFilter] =
     React.useState<ActivityFilter>("all")
   const [searchQuery, setSearchQuery] = React.useState("")
+  const [selectedSpeakerId, setSelectedSpeakerId] = React.useState<
+    string | null
+  >(null)
+
+  // Per-recording Passkey authorization state (memory-only; never written to shared origin storage)
+  const [unlockedSessionIds, setUnlockedSessionIds] = React.useState<
+    Set<string>
+  >(() => new Set())
+  const [passkeyBusy, setPasskeyBusy] = React.useState(false)
+  const [passkeyError, setPasskeyError] = React.useState<string | null>(null)
 
   // Capture & remote state
   const [connectionMode, setConnectionMode] =
@@ -99,6 +120,7 @@ export function App() {
   const [liveSegments, setLiveSegments] = React.useState<TranscriptSegment[]>(
     []
   )
+  const [liveSpeakers, setLiveSpeakers] = React.useState<SpeakerProfile[]>([])
   const [livePartialTranscript, setLivePartialTranscript] = React.useState("")
   const [captureError, setCaptureError] = React.useState<string | null>(null)
   const [mcpLogs, setMcpLogs] = React.useState<McpToolLogEntry[]>([])
@@ -112,6 +134,20 @@ export function App() {
     [sessions, activeSessionId]
   )
 
+  const isSessionLocked = React.useCallback(
+    (session: RecordingSession) =>
+      Boolean(session.isPasskeyProtected) &&
+      !unlockedSessionIds.has(session.id),
+    [unlockedSessionIds]
+  )
+
+  const isActiveLocked = !isRecording && isSessionLocked(activeSession)
+  const activeSpeakers = isRecording ? liveSpeakers : activeSession.speakers ?? []
+  const activeParticipantSummary = React.useMemo(
+    () => summarizeParticipants(activeSpeakers),
+    [activeSpeakers]
+  )
+
   const displayedSamples = isRecording ? liveSamples : activeSession.activitySamples
   const displayedDuration = isRecording
     ? Math.max(15, liveElapsed)
@@ -121,15 +157,15 @@ export function App() {
     ? liveSegments
     : activeSession.transcript
 
-  const activeSpikes = React.useMemo(
-    () =>
-      computeActivitySpikes(
-        activeSession.id,
-        displayedSamples,
-        displayedDuration
-      ),
-    [activeSession.id, displayedSamples, displayedDuration]
-  )
+  const activeSpikes = React.useMemo(() => {
+    const all = computeActivitySpikes(
+      activeSession.id,
+      displayedSamples,
+      displayedDuration
+    )
+    if (!selectedSpeakerId) return all
+    return all.filter((sp) => sp.speakerId === selectedSpeakerId)
+  }, [activeSession.id, displayedSamples, displayedDuration, selectedSpeakerId])
 
   // Apply theme class
   React.useEffect(() => {
@@ -233,12 +269,128 @@ export function App() {
     []
   )
 
+  const handleUnlockActiveSession = React.useCallback(async () => {
+    setPasskeyBusy(true)
+    setPasskeyError(null)
+    const res = await verifyPasskeyForSession(activeSession.passkeyCredentialId)
+    setPasskeyBusy(false)
+    if (!res.ok) {
+      setPasskeyError(res.error ?? "Passkey authorization cancelled.")
+      return
+    }
+    if (res.credentialId && !activeSession.passkeyCredentialId) {
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === activeSession.id
+            ? { ...s, passkeyCredentialId: res.credentialId }
+            : s
+        )
+      )
+    }
+    setUnlockedSessionIds((prev) => {
+      const next = new Set(prev)
+      next.add(activeSession.id)
+      return next
+    })
+  }, [activeSession.id, activeSession.passkeyCredentialId])
+
+  const handleTogglePasskeyProtection = React.useCallback(async () => {
+    setPasskeyBusy(true)
+    setPasskeyError(null)
+
+    if (activeSession.isPasskeyProtected) {
+      if (!isActiveLocked) {
+        // Re-lock immediately or remove requirement after passkey confirmation
+        const res = await verifyPasskeyForSession(
+          activeSession.passkeyCredentialId
+        )
+        setPasskeyBusy(false)
+        if (!res.ok) {
+          setPasskeyError(res.error ?? "Passkey verification required.")
+          return
+        }
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === activeSession.id
+              ? { ...s, isPasskeyProtected: false }
+              : s
+          )
+        )
+        if (connectionMode === "lan" && lanClientRef.current) {
+          lanClientRef.current
+            .sendCommand("/api/passkey", {
+              sessionId: activeSession.id,
+              enabled: false,
+            })
+            .catch(() => undefined)
+        }
+        return
+      }
+      setPasskeyBusy(false)
+      await handleUnlockActiveSession()
+      return
+    }
+
+    const res = await registerPasskeyForSession(
+      activeSession.id,
+      activeSession.title
+    )
+    setPasskeyBusy(false)
+    if (!res.ok) {
+      setPasskeyError(res.error ?? "Passkey setup was cancelled.")
+      return
+    }
+    setIsPlaying(false)
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === activeSession.id
+          ? {
+              ...s,
+              isPasskeyProtected: true,
+              passkeyCredentialId: res.credentialId ?? s.passkeyCredentialId,
+            }
+          : s
+      )
+    )
+    setUnlockedSessionIds((prev) => {
+      const next = new Set(prev)
+      next.delete(activeSession.id)
+      return next
+    })
+    if (connectionMode === "lan" && lanClientRef.current) {
+      lanClientRef.current
+        .sendCommand("/api/passkey", {
+          sessionId: activeSession.id,
+          enabled: true,
+        })
+        .catch(() => undefined)
+    }
+  }, [
+    activeSession.id,
+    activeSession.isPasskeyProtected,
+    activeSession.passkeyCredentialId,
+    activeSession.title,
+    connectionMode,
+    handleUnlockActiveSession,
+    isActiveLocked,
+  ])
+
+  const handleLockActiveSession = React.useCallback(() => {
+    setIsPlaying(false)
+    setUnlockedSessionIds((prev) => {
+      const next = new Set(prev)
+      next.delete(activeSession.id)
+      return next
+    })
+  }, [activeSession.id])
+
   const handleSeek = React.useCallback(
     (seconds: number, targetSessionId?: string) => {
       const session = targetSessionId
         ? sessions.find((s) => s.id === targetSessionId)
         : activeSession
       if (!session) return false
+      if (isSessionLocked(session)) return false
       if (targetSessionId && targetSessionId !== activeSessionId) {
         setActiveSessionId(targetSessionId)
         setIsPlaying(false)
@@ -457,15 +609,24 @@ export function App() {
         setIsPlaying(false)
         setLiveSamples([])
         setLiveSegments([])
+        setLiveSpeakers([])
         setLiveElapsed(0)
         setLivePartialTranscript("")
         const rec = new BrowserLocalRecorder()
         try {
           await rec.start("zh-TW", {
-            onTick: ({ elapsed, level, kind, sample, livePartial }) => {
+            onTick: ({
+              elapsed,
+              level,
+              kind,
+              speakers,
+              sample,
+              livePartial,
+            }) => {
               setLiveElapsed(elapsed)
               setLiveLevel(level)
               setLiveActivity(kind)
+              setLiveSpeakers(speakers)
               setLivePartialTranscript(livePartial)
               setLiveSamples((prev) => [...prev.slice(-240), sample])
             },
@@ -530,6 +691,7 @@ export function App() {
       getSessions: () => sessions,
       getActiveSessionId: () => activeSessionId,
       getPlaybackTime: () => currentTime,
+      isSessionLocked,
       getStatus: () => ({
         mode: connectionMode,
         isRecording,
@@ -555,6 +717,7 @@ export function App() {
     handleSeek,
     isPaused,
     isRecording,
+    isSessionLocked,
     isStealthActive,
     lanUrl,
     remoteDeviceName,
@@ -673,20 +836,20 @@ export function App() {
         <div className="flex flex-col gap-1 p-2.5">
           {sessions.map((session) => {
             const isSelected = session.id === activeSession.id
+            const locked = isSessionLocked(session)
             const speechPct = computeActivityRatio(
               session.activitySamples,
               "speech"
             )
-            const motionPct = computeActivityRatio(
-              session.activitySamples,
-              "motion"
-            )
+            const participantCount = (session.speakers ?? []).length
             return (
               <button
                 key={session.id}
                 type="button"
                 onClick={() => {
                   setActiveSessionId(session.id)
+                  setSelectedSpeakerId(null)
+                  setPasskeyError(null)
                   setIsPlaying(false)
                   setCurrentTime(0)
                 }}
@@ -698,14 +861,21 @@ export function App() {
                 )}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-xs font-semibold">
-                    {session.title}
+                  <span className="flex min-w-0 items-center gap-1.5 text-xs font-semibold">
+                    {session.isPasskeyProtected ? (
+                      locked ? (
+                        <LockIcon className="size-3 shrink-0 text-primary" />
+                      ) : (
+                        <LockOpenIcon className="size-3 shrink-0 text-live" />
+                      )
+                    ) : null}
+                    <span className="truncate">{session.title}</span>
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[11px] text-sidebar-foreground/65 tabular-tc">
                   <span>{formatTimecode(session.duration)}</span>
                   <span>
-                    {speechPct}% speech · {motionPct}% motion
+                    {speechPct}% speech · {participantCount}人
                   </span>
                 </div>
               </button>
@@ -722,7 +892,7 @@ export function App() {
           <CpuIcon className="size-3.5" />
           MCP Page
         </a>
-        <span className="tabular-tc text-[11px]">7 WebMCP tools</span>
+        <span className="tabular-tc text-[11px]">8 WebMCP tools</span>
       </div>
     </div>
   )
@@ -782,6 +952,47 @@ export function App() {
                   : activeSession.deviceName}
               </Badge>
 
+              {!isRecording ? (
+                <div className="flex items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant={
+                      activeSession.isPasskeyProtected ? "secondary" : "outline"
+                    }
+                    onClick={handleTogglePasskeyProtection}
+                    disabled={passkeyBusy}
+                  >
+                    {activeSession.isPasskeyProtected ? (
+                      isActiveLocked ? (
+                        <LockIcon data-icon="inline-start" />
+                      ) : (
+                        <LockOpenIcon data-icon="inline-start" />
+                      )
+                    ) : (
+                      <KeyRoundIcon data-icon="inline-start" />
+                    )}
+                    <span className="hidden sm:inline">
+                      {activeSession.isPasskeyProtected
+                        ? isActiveLocked
+                          ? "Unlock Passkey"
+                          : "Remove Passkey"
+                        : "Passkey Lock"}
+                    </span>
+                  </Button>
+                  {activeSession.isPasskeyProtected && !isActiveLocked ? (
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      onClick={handleLockActiveSession}
+                      aria-label="Lock recording now"
+                      title="Lock recording now"
+                    >
+                      <LockIcon />
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+
               <Button
                 size="sm"
                 variant="outline"
@@ -793,38 +1004,40 @@ export function App() {
                 MCP Page
               </Button>
 
-              <Dialog>
-                <DialogTrigger
-                  render={<Button size="sm" variant="outline" />}
-                >
-                  <DownloadIcon data-icon="inline-start" />
-                  <span className="hidden sm:inline">Export</span>
-                </DialogTrigger>
-                <DialogContent>
-                  <DialogHeader>
-                    <DialogTitle>Export Recording &amp; Transcript</DialogTitle>
-                    <DialogDescription>
-                      Download the timestamped transcript as Markdown or full
-                      activity-envelope JSON compatible with ReVox iOS.
-                    </DialogDescription>
-                  </DialogHeader>
-                  <pre className="max-h-60 overflow-auto rounded-md border bg-secondary p-3 text-xs leading-relaxed text-foreground">
-                    {exportMarkdown}
-                  </pre>
-                  <div className="flex justify-end gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => downloadExport("json")}
-                    >
-                      Download JSON
-                    </Button>
-                    <Button size="sm" onClick={() => downloadExport("md")}>
-                      Download Markdown
-                    </Button>
-                  </div>
-                </DialogContent>
-              </Dialog>
+              {!isActiveLocked ? (
+                <Dialog>
+                  <DialogTrigger
+                    render={<Button size="sm" variant="outline" />}
+                  >
+                    <DownloadIcon data-icon="inline-start" />
+                    <span className="hidden sm:inline">Export</span>
+                  </DialogTrigger>
+                  <DialogContent>
+                    <DialogHeader>
+                      <DialogTitle>Export Recording &amp; Transcript</DialogTitle>
+                      <DialogDescription>
+                        Download the timestamped transcript as Markdown or full
+                        activity-envelope JSON compatible with ReVox iOS.
+                      </DialogDescription>
+                    </DialogHeader>
+                    <pre className="max-h-60 overflow-auto rounded-md border bg-secondary p-3 text-xs leading-relaxed text-foreground">
+                      {exportMarkdown}
+                    </pre>
+                    <div className="flex justify-end gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => downloadExport("json")}
+                      >
+                        Download JSON
+                      </Button>
+                      <Button size="sm" onClick={() => downloadExport("md")}>
+                        Download Markdown
+                      </Button>
+                    </div>
+                  </DialogContent>
+                </Dialog>
+              ) : null}
 
               <Button
                 size="icon-sm"
@@ -910,59 +1123,118 @@ export function App() {
             </div>
           ) : null}
 
-          <ActivityTimeline
-            samples={displayedSamples}
-            spikes={activeSpikes}
-            bookmarks={activeSession.bookmarks}
-            duration={displayedDuration}
-            currentTime={displayedTime}
-            isPlaying={isPlaying}
-            isRecordingLive={isRecording}
-            skipSilence={skipSilence}
-            playbackRate={playbackRate}
-            activityFilter={activityFilter}
-            onSeek={(t) => handleSeek(t)}
-            onTogglePlay={() => setIsPlaying((v) => !v)}
-            onJumpPrev={handleJumpPrev}
-            onJumpNext={handleJumpNext}
-            onToggleSkipSilence={setSkipSilence}
-            onChangeRate={setPlaybackRate}
-            onChangeFilter={setActivityFilter}
-            onAddBookmark={() => handleAddBookmark()}
-          />
+          {isActiveLocked ? (
+            <section
+              aria-label="Passkey authorization gate"
+              className="flex flex-1 flex-col items-center justify-center gap-5 px-6 py-12 text-center"
+            >
+              <div className="flex size-14 items-center justify-center rounded-xl border bg-secondary text-primary">
+                <KeyRoundIcon className="size-7" />
+              </div>
 
-          <div className="grid min-h-0 flex-1 grid-cols-1 xl:grid-cols-[1fr_320px]">
-            <TranscriptLedger
-              segments={displayedSegments}
-              livePartialTranscript={livePartialTranscript}
-              currentTime={displayedTime}
-              searchQuery={searchQuery}
-              onSearchChange={setSearchQuery}
-              onSeek={(t) => handleSeek(t)}
-              onToggleSegmentBookmark={handleToggleSegmentBookmark}
-            />
+              <div className="flex max-w-md flex-col gap-2">
+                <h3 className="text-lg font-semibold text-foreground">
+                  Passkey Authorization Required to Listen
+                </h3>
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  This recording is individually protected. Authenticate with
+                  your{" "}
+                  {isWebAuthnPasskeySupported()
+                    ? "WebAuthn Passkey (Touch ID, Face ID, or Security Key)"
+                    : "local authorization"}{" "}
+                  before playing audio, scrubbing the timeline, or reading its
+                  transcript.
+                </p>
+              </div>
 
-            <div className="hidden min-h-0 xl:block">
-              <RemoteInspector
+              <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
+                <Badge variant="outline">
+                  Duration {formatTimecode(activeSession.duration)}
+                </Badge>
+                <Badge variant="secondary">
+                  <UsersIcon className="size-3" />
+                  {activeParticipantSummary.conciseLabel}
+                </Badge>
+              </div>
+
+              {passkeyError ? (
+                <Alert variant="destructive" className="max-w-md text-left">
+                  <AlertTitle>Passkey Verification Failed</AlertTitle>
+                  <AlertDescription>{passkeyError}</AlertDescription>
+                </Alert>
+              ) : null}
+
+              <Button
+                size="lg"
+                onClick={handleUnlockActiveSession}
+                disabled={passkeyBusy}
+              >
+                <KeyRoundIcon data-icon="inline-start" />
+                {passkeyBusy
+                  ? "Waiting for Passkey..."
+                  : "Authorize with Passkey to Listen"}
+              </Button>
+            </section>
+          ) : (
+            <>
+              <ActivityTimeline
+                samples={displayedSamples}
                 spikes={activeSpikes}
                 bookmarks={activeSession.bookmarks}
-                connectionMode={connectionMode}
-                connectionError={connectionError}
-                deviceName={remoteDeviceName}
-                lanUrl={lanUrl}
-                lanPin={lanPin}
-                isStealthActive={isStealthActive}
-                liveLevel={liveLevel}
-                mcpLogs={mcpLogs}
-                onLanUrlChange={setLanUrl}
-                onLanPinChange={setLanPin}
-                onConnectLan={handleConnectLan}
-                onDisconnectLan={handleDisconnectLan}
-                onToggleStealth={handleToggleStealth}
+                duration={displayedDuration}
+                currentTime={displayedTime}
+                isPlaying={isPlaying}
+                isRecordingLive={isRecording}
+                skipSilence={skipSilence}
+                playbackRate={playbackRate}
+                activityFilter={activityFilter}
                 onSeek={(t) => handleSeek(t)}
+                onTogglePlay={() => setIsPlaying((v) => !v)}
+                onJumpPrev={handleJumpPrev}
+                onJumpNext={handleJumpNext}
+                onToggleSkipSilence={setSkipSilence}
+                onChangeRate={setPlaybackRate}
+                onChangeFilter={setActivityFilter}
+                onAddBookmark={() => handleAddBookmark()}
               />
-            </div>
-          </div>
+
+              <div className="grid min-h-0 flex-1 grid-cols-1 xl:grid-cols-[1fr_320px]">
+                <TranscriptLedger
+                  segments={displayedSegments}
+                  speakers={activeSpeakers}
+                  selectedSpeakerId={selectedSpeakerId}
+                  onSelectSpeaker={setSelectedSpeakerId}
+                  livePartialTranscript={livePartialTranscript}
+                  currentTime={displayedTime}
+                  searchQuery={searchQuery}
+                  onSearchChange={setSearchQuery}
+                  onSeek={(t) => handleSeek(t)}
+                  onToggleSegmentBookmark={handleToggleSegmentBookmark}
+                />
+
+                <div className="hidden min-h-0 xl:block">
+                  <RemoteInspector
+                    spikes={activeSpikes}
+                    bookmarks={activeSession.bookmarks}
+                    connectionMode={connectionMode}
+                    connectionError={connectionError}
+                    deviceName={remoteDeviceName}
+                    lanUrl={lanUrl}
+                    lanPin={lanPin}
+                    isStealthActive={isStealthActive}
+                    liveLevel={liveLevel}
+                    mcpLogs={mcpLogs}
+                    onLanUrlChange={setLanUrl}
+                    onLanPinChange={setLanPin}
+                    onConnectLan={handleConnectLan}
+                    onDisconnectLan={handleDisconnectLan}
+                    onToggleStealth={handleToggleStealth}
+                    onSeek={(t) => handleSeek(t)}
+                  />
+                </div>
+              </div>
+            </>
+          )}
 
           <Separator className="sr-only" />
         </main>

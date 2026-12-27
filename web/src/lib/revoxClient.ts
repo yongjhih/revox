@@ -1,9 +1,11 @@
+import { VoiceDiarizer, estimatePitchHz } from "@/lib/voiceDiarizer"
 import type {
   ActivityKind,
   ActivitySample,
   BookmarkMarker,
   RecorderStateSnapshot,
   RecordingSession,
+  SpeakerProfile,
   TranscriptSegment,
 } from "@/types/revox"
 
@@ -130,6 +132,8 @@ export interface BrowserCaptureCallbacks {
     level: number
     rmsDb: number
     kind: ActivityKind
+    speakerId: string | null
+    speakers: SpeakerProfile[]
     sample: ActivitySample
     livePartial: string
   }) => void
@@ -154,6 +158,8 @@ export class BrowserLocalRecorder {
   private recognition: BrowserSpeechRecognition | null = null
   private livePartial = ""
   private locale = "zh-TW"
+  private diarizer = new VoiceDiarizer()
+  private latestSpeaker: SpeakerProfile | null = null
 
   async start(
     locale: string,
@@ -168,6 +174,8 @@ export class BrowserLocalRecorder {
     this.noiseFloorDb = -52
     this.pausedAccumMs = 0
     this.isPausedState = false
+    this.diarizer.reset()
+    this.latestSpeaker = null
 
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
     this.stream = stream
@@ -230,6 +238,20 @@ export class BrowserLocalRecorder {
         kind = "motion"
       }
 
+      let speakerId: string | null = null
+      if (kind === "speech" && this.audioContext) {
+        const pitchHz = estimatePitchHz(buf, this.audioContext.sampleRate)
+        if (pitchHz !== null) {
+          const spk = this.diarizer.observe({
+            pitchHz,
+            brightness: zcrRatio,
+            duration: 0.2,
+          })
+          speakerId = spk.id
+          this.latestSpeaker = spk
+        }
+      }
+
       const elapsed =
         (performance.now() - this.startPerf - this.pausedAccumMs) / 1000
       const sample: ActivitySample = {
@@ -239,6 +261,7 @@ export class BrowserLocalRecorder {
         peakDb: Number(peakDb.toFixed(1)),
         level: Number(level.toFixed(3)),
         kind,
+        speakerId,
       }
       this.samples.push(sample)
       callbacks.onTick({
@@ -246,6 +269,8 @@ export class BrowserLocalRecorder {
         level,
         rmsDb,
         kind,
+        speakerId,
+        speakers: this.diarizer.currentSpeakers(),
         sample,
         livePartial: this.livePartial,
       })
@@ -277,13 +302,17 @@ export class BrowserLocalRecorder {
           if (item.isFinal) {
             const nowSec =
               (performance.now() - this.startPerf - this.pausedAccumMs) / 1000
+            const spk = this.latestSpeaker
             const seg: TranscriptSegment = {
               id: `local-seg-${Date.now()}-${i}`,
               startTime: Math.max(0, Number((nowSec - 3.2).toFixed(1))),
               endTime: Number(nowSec.toFixed(1)),
               text,
               confidence: Number((item[0]?.confidence ?? 0.92).toFixed(2)),
-              speakerLabel: "Browser Mic",
+              speakerId: spk?.id ?? "A",
+              speakerLabel: spk?.displayName ?? "Speaker A",
+              voiceEstimate: spk?.voiceEstimate ?? "neutral",
+              pitchHz: spk?.averagePitchHz ?? null,
               kind: "speech",
               isBookmarked: false,
             }
@@ -391,6 +420,9 @@ export class BrowserLocalRecorder {
       localeIdentifier: this.locale,
       isSample: false,
       deviceName: "Browser Local Mic",
+      isPasskeyProtected: false,
+      passkeyCredentialId: null,
+      speakers: this.diarizer.currentSpeakers(),
       activitySamples:
         this.samples.length > 0
           ? this.samples

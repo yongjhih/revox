@@ -4,20 +4,34 @@ public struct SessionDetailView: View {
     let session: RecordingSession
     @ObservedObject var recorder: AudioRecorderEngine
     @ObservedObject var store: RecordingStore
+    @ObservedObject var passkeyManager: PasskeyAccessManager
+
     @State private var searchQuery: String = ""
     @State private var filter: TimelineActivityFilter = .all
+    @State private var selectedSpeakerId: String? = nil
     @State private var showExportSheet: Bool = false
 
     private let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
 
+    private var isLocked: Bool {
+        passkeyManager.isLocked(session)
+    }
+
     private var filteredSegments: [TranscriptSegment] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let base = session.transcript.filter { seg in
+        return session.transcript.filter { seg in
             if let f = filter.activityKind, seg.kind != f { return false }
+            if let spk = selectedSpeakerId, seg.speakerId != spk { return false }
             if q.isEmpty { return true }
             return seg.text.lowercased().contains(q) || seg.speakerLabel.lowercased().contains(q)
         }
-        return base
+    }
+
+    private var visibleSpikes: [ActivitySpike] {
+        session.activitySpikes.filter { spike in
+            if let spk = selectedSpeakerId, spike.speakerId != spk { return false }
+            return true
+        }
     }
 
     private var activePlaybackTime: Double {
@@ -29,6 +43,150 @@ public struct SessionDetailView: View {
     }
 
     public var body: some View {
+        Group {
+            if isLocked {
+                passkeyLockGateView
+            } else {
+                unlockedContentView
+            }
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle(session.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    if session.isPasskeyProtected {
+                        if !isLocked {
+                            Button {
+                                recorder.pausePlayback()
+                                passkeyManager.lock(sessionId: session.id)
+                            } label: {
+                                Label("Lock Now", systemImage: "lock.fill")
+                            }
+                        }
+                        Button(role: .destructive) {
+                            Task {
+                                let ok = await passkeyManager.authorize(
+                                    reason: "Disable Passkey lock for \"\(session.title)\""
+                                )
+                                if ok {
+                                    store.setPasskeyProtection(sessionId: session.id, enabled: false)
+                                }
+                            }
+                        } label: {
+                            Label("Remove Passkey Requirement", systemImage: "lock.slash")
+                        }
+                    } else {
+                        Button {
+                            Task {
+                                let ok = await passkeyManager.authorize(
+                                    reason: "Require Passkey authorization before listening to \"\(session.title)\""
+                                )
+                                if ok {
+                                    recorder.pausePlayback()
+                                    store.setPasskeyProtection(sessionId: session.id, enabled: true)
+                                    passkeyManager.lock(sessionId: session.id)
+                                }
+                            }
+                        } label: {
+                            Label("Require Passkey to Listen", systemImage: "person.badge.key.fill")
+                        }
+                    }
+                } label: {
+                    Label(
+                        session.isPasskeyProtected ? "Passkey Protected" : "Passkey Lock",
+                        systemImage: session.isPasskeyProtected ? (isLocked ? "lock.fill" : "lock.open.fill") : "lock.open"
+                    )
+                }
+
+                if !isLocked {
+                    Button {
+                        showExportSheet = true
+                    } label: {
+                        Label("Export", systemImage: "square.and.arrow.up")
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showExportSheet) {
+            NavigationStack {
+                ScrollView {
+                    Text(store.exportMarkdown(for: session))
+                        .font(.footnote.monospaced())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                }
+                .navigationTitle("Export Transcript")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showExportSheet = false }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Passkey Authorization Gate
+
+    private var passkeyLockGateView: some View {
+        VStack(spacing: 20) {
+            Spacer()
+
+            Image(systemName: "person.badge.key.fill")
+                .font(.system(size: 46))
+                .foregroundStyle(.tint)
+
+            VStack(spacing: 8) {
+                Text("Passkey Authorization Required")
+                    .font(.title3.weight(.semibold))
+                Text("This recording is individually protected. Authenticate with \(passkeyManager.biometryDisplayName) to listen to audio and view its transcript.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 340)
+            }
+
+            HStack(spacing: 14) {
+                Label(TimecodeFormatter.format(session.duration), systemImage: "clock")
+                Label(session.participantSummary.conciseLabel, systemImage: "person.2.fill")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+            if let err = passkeyManager.lastAuthError {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal)
+            }
+
+            Button {
+                Task {
+                    _ = await passkeyManager.authorize(
+                        reason: "Unlock \"\(session.title)\" to listen",
+                        sessionId: session.id
+                    )
+                }
+            } label: {
+                Label("Unlock with \(passkeyManager.biometryDisplayName)", systemImage: "faceid")
+                    .font(.headline)
+                    .frame(minWidth: 240, minHeight: 48)
+            }
+            .buttonStyle(.borderedProminent)
+
+            Spacer()
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Unlocked Studio View
+
+    private var unlockedContentView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 // Header metadata
@@ -39,6 +197,11 @@ public struct SessionDetailView: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
                             .background(.secondary.opacity(0.16), in: Capsule())
+                    }
+                    if session.isPasskeyProtected {
+                        Label("Passkey Unlocked", systemImage: "lock.open.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tint)
                     }
                     Text(session.deviceName)
                         .font(.subheadline)
@@ -52,7 +215,7 @@ public struct SessionDetailView: View {
                 // Visual Speech & Movement Seek Timeline
                 ActivityTimelineView(
                     samples: session.activitySamples,
-                    spikes: session.activitySpikes,
+                    spikes: visibleSpikes,
                     bookmarks: session.bookmarks,
                     duration: session.duration,
                     currentTime: activePlaybackTime,
@@ -82,14 +245,76 @@ public struct SessionDetailView: View {
                     }
                 )
 
+                // Speaker Diarization & Participant Summary Strip (A, B, C... + 男/女/中性)
+                if !session.speakers.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Label(session.participantSummary.conciseLabel, systemImage: "person.2.wave.2.fill")
+                                .font(.headline)
+                            Spacer()
+                            if selectedSpeakerId != nil {
+                                Button("Show All") {
+                                    selectedSpeakerId = nil
+                                }
+                                .font(.caption.weight(.semibold))
+                            }
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(session.speakers) { spk in
+                                    let isSelected = selectedSpeakerId == spk.id
+                                    Button {
+                                        selectedSpeakerId = isSelected ? nil : spk.id
+                                    } label: {
+                                        HStack(spacing: 7) {
+                                            Text(spk.id)
+                                                .font(.caption.weight(.bold))
+                                                .foregroundStyle(.white)
+                                                .frame(width: 22, height: 22)
+                                                .background(speakerColor(for: spk.id), in: Circle())
+
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                HStack(spacing: 5) {
+                                                    Text(spk.displayName)
+                                                        .font(.caption.weight(.semibold))
+                                                    Text(spk.voiceEstimate.shortLabel)
+                                                        .font(.caption2.weight(.medium))
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 1)
+                                                        .background(speakerColor(for: spk.id).opacity(0.16), in: Capsule())
+                                                }
+                                                Text("~\(Int(spk.averagePitchHz)) Hz · \(Int(spk.speakingSeconds))s")
+                                                    .font(.caption2.monospacedDigit())
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .fill(isSelected ? Color.accentColor.opacity(0.16) : Color(.secondarySystemGroupedBackground))
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Detected Speech & Movement Spikes quick jump chips
-                if !session.activitySpikes.isEmpty {
+                if !visibleSpikes.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Detected Activity Peaks")
                             .font(.headline)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
-                                ForEach(session.activitySpikes) { spike in
+                                ForEach(visibleSpikes) { spike in
                                     Button {
                                         recorder.seek(to: spike.startTime, in: session)
                                     } label: {
@@ -144,36 +369,16 @@ public struct SessionDetailView: View {
             }
             .padding()
         }
-        .background(Color(.systemGroupedBackground))
-        .navigationTitle(session.title)
-        .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchQuery, prompt: "Search transcript or speaker")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showExportSheet = true
-                } label: {
-                    Label("Export", systemImage: "square.and.arrow.up")
-                }
-            }
-        }
-        .sheet(isPresented: $showExportSheet) {
-            NavigationStack {
-                ScrollView {
-                    Text(store.exportMarkdown(for: session))
-                        .font(.footnote.monospaced())
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                }
-                .navigationTitle("Export Transcript")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { showExportSheet = false }
-                    }
-                }
-            }
+    }
+
+    private func speakerColor(for id: String) -> Color {
+        switch id {
+        case "A": return Color(red: 0.17, green: 0.37, blue: 0.54)
+        case "B": return Color(red: 0.72, green: 0.27, blue: 0.36)
+        case "C": return Color(red: 0.16, green: 0.50, blue: 0.36)
+        case "D": return Color(red: 0.62, green: 0.41, blue: 0.14)
+        default: return Color.accentColor
         }
     }
 
@@ -199,9 +404,21 @@ public struct SessionDetailView: View {
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
+                            if let spkId = segment.speakerId {
+                                Text(spkId)
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 18, height: 18)
+                                    .background(speakerColor(for: spkId), in: Circle())
+                            }
                             Text(segment.speakerLabel)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.tint)
+                            if let est = segment.voiceEstimate {
+                                Text(est.shortLabel)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
                             Text(segment.kind.label)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)

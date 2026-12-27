@@ -11,6 +11,8 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     @Published public private(set) var currentLevel: Double = 0
     @Published public private(set) var currentDb: Double = -60
     @Published public private(set) var currentActivity: ActivityKind = .quiet
+    @Published public private(set) var currentSpeakerId: String?
+    @Published public private(set) var liveSpeakers: [SpeakerProfile] = []
     @Published public private(set) var liveSamples: [ActivitySample] = []
     @Published public private(set) var liveSegments: [TranscriptSegment] = []
     @Published public private(set) var liveBookmarks: [BookmarkMarker] = []
@@ -36,8 +38,10 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     private var latestRmsDb: Double = -60
     private var latestPeakDb: Double = -60
     private var latestZeroCrossingRate: Double = 0
+    private var latestPitchHz: Double?
     private var noiseFloorDb: Double = -52
     private var simulatedCaptureMode: Bool = false
+    private let diarizer = VoiceDiarizer()
 
     public let transcriber = SpeechTranscriber()
     public var onTelemetryTick: (() -> Void)?
@@ -45,8 +49,16 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     public override init() {
         super.init()
         transcriber.onSegmentCommitted = { [weak self] seg in
-            self?.liveSegments.append(seg)
-            self?.onTelemetryTick?()
+            guard let self else { return }
+            var enriched = seg
+            if let spk = self.liveSpeakers.first(where: { $0.id == self.currentSpeakerId }) ?? self.liveSpeakers.last {
+                enriched.speakerId = spk.id
+                enriched.speakerLabel = spk.displayName
+                enriched.voiceEstimate = spk.voiceEstimate
+                enriched.pitchHz = spk.averagePitchHz
+            }
+            self.liveSegments.append(enriched)
+            self.onTelemetryTick?()
         }
         observeAudioInterruptions()
     }
@@ -103,6 +115,10 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         liveSamples = []
         liveSegments = []
         liveBookmarks = []
+        liveSpeakers = []
+        currentSpeakerId = nil
+        latestPitchHz = nil
+        diarizer.reset()
         noiseFloorDb = -52
         recordingStartDate = Date()
 
@@ -180,6 +196,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         }
 
         let finalDuration = max(1.0, elapsed)
+        let detectedSpeakers = diarizer.currentSpeakers()
         let session = RecordingSession(
             title: activeSessionTitle,
             createdAt: recordingStartDate ?? Date(),
@@ -188,6 +205,8 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
             localeIdentifier: transcriber.localeIdentifier,
             isSample: false,
             deviceName: UIDevice.current.name,
+            isPasskeyProtected: false,
+            speakers: detectedSpeakers,
             activitySamples: liveSamples.isEmpty ? [ActivitySample(id: 0, time: 0, rmsDb: -55, peakDb: -50, level: 0.08, kind: .quiet)] : liveSamples,
             transcript: liveSegments,
             bookmarks: liveBookmarks
@@ -197,6 +216,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         isPaused = false
         currentLevel = 0
         currentActivity = .quiet
+        currentSpeakerId = nil
         activeFileName = nil
         onTelemetryTick?()
         return session
@@ -378,6 +398,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
                 self.latestRmsDb = metrics.rmsDb
                 self.latestPeakDb = metrics.peakDb
                 self.latestZeroCrossingRate = metrics.zcr
+                self.latestPitchHz = metrics.pitchHz
             }
         }
 
@@ -395,6 +416,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
                 let rmsDb: Double
                 let peakDb: Double
                 let zcr: Double
+                let pitchHz: Double?
 
                 if self.simulatedCaptureMode {
                     let phase = self.elapsed
@@ -404,19 +426,24 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
                         rmsDb = -20 + sin(phase * 7.3) * 6
                         peakDb = rmsDb + 5
                         zcr = 0.08
+                        // Alternate simulated male (~122Hz) and female (~218Hz) speakers
+                        pitchHz = (Int(phase / 6.0) % 2 == 0) ? 122.0 : 218.0
                     } else if motionWave {
                         rmsDb = -33 + cos(phase * 5.1) * 4
                         peakDb = rmsDb + 7
                         zcr = 0.03
+                        pitchHz = nil
                     } else {
                         rmsDb = -54 + sin(phase * 2.1) * 2
                         peakDb = rmsDb + 2
                         zcr = 0.01
+                        pitchHz = nil
                     }
                 } else {
                     rmsDb = self.latestRmsDb
                     peakDb = self.latestPeakDb
                     zcr = self.latestZeroCrossingRate
+                    pitchHz = self.latestPitchHz
                 }
 
                 // Adapt quiet floor slowly downward / upward during quiet frames
@@ -435,6 +462,16 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
                     kind = .quiet
                 }
 
+                var detectedSpeakerId: String? = nil
+                if kind == .speech, let f0 = pitchHz {
+                    let profile = self.diarizer.observe(
+                        VoiceDiarizer.AcousticObservation(pitchHz: f0, brightness: zcr, duration: 0.2)
+                    )
+                    detectedSpeakerId = profile.id
+                    self.currentSpeakerId = profile.id
+                    self.liveSpeakers = self.diarizer.currentSpeakers()
+                }
+
                 self.currentDb = rmsDb
                 self.currentLevel = normalized
                 self.currentActivity = kind
@@ -445,7 +482,8 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
                     rmsDb: rmsDb,
                     peakDb: peakDb,
                     level: normalized,
-                    kind: kind
+                    kind: kind,
+                    speakerId: detectedSpeakerId
                 )
                 self.liveSamples.append(sample)
                 self.onTelemetryTick?()
@@ -453,20 +491,22 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         }
     }
 
-    nonisolated private static func analyzeBuffer(_ buffer: AVAudioPCMBuffer) -> (rmsDb: Double, peakDb: Double, zcr: Double) {
+    nonisolated private static func analyzeBuffer(_ buffer: AVAudioPCMBuffer) -> (rmsDb: Double, peakDb: Double, zcr: Double, pitchHz: Double?) {
         guard let channelData = buffer.floatChannelData?[0] else {
-            return (-60, -60, 0)
+            return (-60, -60, 0, nil)
         }
         let frameLength = Int(buffer.frameLength)
-        guard frameLength > 0 else { return (-60, -60, 0) }
+        guard frameLength > 0 else { return (-60, -60, 0, nil) }
 
         var sumSquares: Double = 0
         var peak: Float = 0
         var zeroCrossings = 0
         var prev = channelData[0]
+        var samples = [Float](repeating: 0, count: frameLength)
 
         for i in 0..<frameLength {
             let sample = channelData[i]
+            samples[i] = sample
             let absVal = abs(sample)
             if absVal > peak { peak = absVal }
             sumSquares += Double(sample * sample)
@@ -480,7 +520,10 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         let rmsDb = max(-60.0, 20.0 * log10(max(rms, 1e-6)))
         let peakDb = max(-60.0, 20.0 * log10(max(Double(peak), 1e-6)))
         let zcr = Double(zeroCrossings) / Double(frameLength)
-        return (rmsDb, peakDb, zcr)
+        let pitchHz: Double? = rmsDb > -42.0
+            ? VoiceDiarizer.estimatePitchHz(samples: samples, sampleRate: buffer.format.sampleRate)
+            : nil
+        return (rmsDb, peakDb, zcr, pitchHz)
     }
 
     private static func defaultTitle() -> String {

@@ -14,6 +14,53 @@ public enum ActivityKind: String, Codable, CaseIterable, Sendable {
     }
 }
 
+public enum VoiceGenderEstimate: String, Codable, CaseIterable, Sendable {
+    case male
+    case female
+    case neutral
+
+    public var shortLabel: String {
+        switch self {
+        case .male: return "男聲"
+        case .female: return "女聲"
+        case .neutral: return "中性"
+        }
+    }
+
+    public var englishCode: String {
+        switch self {
+        case .male: return "M"
+        case .female: return "F"
+        case .neutral: return "N"
+        }
+    }
+}
+
+public struct SpeakerProfile: Codable, Identifiable, Hashable, Sendable {
+    public let id: String            // "A", "B", "C", ...
+    public var displayName: String   // "Speaker A" (editable)
+    public var voiceEstimate: VoiceGenderEstimate
+    public var averagePitchHz: Double
+    public var speakingSeconds: Double
+    public var segmentCount: Int
+
+    public init(
+        id: String,
+        displayName: String? = nil,
+        voiceEstimate: VoiceGenderEstimate = .neutral,
+        averagePitchHz: Double = 0,
+        speakingSeconds: Double = 0,
+        segmentCount: Int = 0
+    ) {
+        self.id = id
+        self.displayName = displayName ?? "Speaker \(id)"
+        self.voiceEstimate = voiceEstimate
+        self.averagePitchHz = averagePitchHz
+        self.speakingSeconds = speakingSeconds
+        self.segmentCount = segmentCount
+    }
+}
+
 public struct ActivitySample: Codable, Identifiable, Hashable, Sendable {
     public let id: Int
     public let time: Double
@@ -21,14 +68,24 @@ public struct ActivitySample: Codable, Identifiable, Hashable, Sendable {
     public let peakDb: Double
     public let level: Double
     public let kind: ActivityKind
+    public let speakerId: String?
 
-    public init(id: Int, time: Double, rmsDb: Double, peakDb: Double, level: Double, kind: ActivityKind) {
+    public init(
+        id: Int,
+        time: Double,
+        rmsDb: Double,
+        peakDb: Double,
+        level: Double,
+        kind: ActivityKind,
+        speakerId: String? = nil
+    ) {
         self.id = id
         self.time = time
         self.rmsDb = rmsDb
         self.peakDb = peakDb
         self.level = min(max(level, 0.0), 1.0)
         self.kind = kind
+        self.speakerId = speakerId
     }
 }
 
@@ -38,7 +95,10 @@ public struct TranscriptSegment: Codable, Identifiable, Hashable, Sendable {
     public var endTime: Double
     public var text: String
     public var confidence: Double
+    public var speakerId: String?
     public var speakerLabel: String
+    public var voiceEstimate: VoiceGenderEstimate?
+    public var pitchHz: Double?
     public var kind: ActivityKind
     public var isBookmarked: Bool
 
@@ -48,7 +108,10 @@ public struct TranscriptSegment: Codable, Identifiable, Hashable, Sendable {
         endTime: Double,
         text: String,
         confidence: Double = 0.94,
-        speakerLabel: String = "Speaker",
+        speakerId: String? = nil,
+        speakerLabel: String = "Speaker A",
+        voiceEstimate: VoiceGenderEstimate? = nil,
+        pitchHz: Double? = nil,
         kind: ActivityKind = .speech,
         isBookmarked: Bool = false
     ) {
@@ -57,7 +120,10 @@ public struct TranscriptSegment: Codable, Identifiable, Hashable, Sendable {
         self.endTime = endTime
         self.text = text
         self.confidence = confidence
+        self.speakerId = speakerId
         self.speakerLabel = speakerLabel
+        self.voiceEstimate = voiceEstimate
+        self.pitchHz = pitchHz
         self.kind = kind
         self.isBookmarked = isBookmarked
     }
@@ -82,8 +148,26 @@ public struct ActivitySpike: Codable, Identifiable, Hashable, Sendable {
     public let peakLevel: Double
     public let kind: ActivityKind
     public let label: String
+    public let speakerId: String?
 
     public var duration: Double { max(0, endTime - startTime) }
+}
+
+public struct ParticipantSummary: Codable, Hashable, Sendable {
+    public let totalSpeakers: Int
+    public let maleCount: Int
+    public let femaleCount: Int
+    public let neutralCount: Int
+
+    public var conciseLabel: String {
+        guard totalSpeakers > 0 else { return "No speakers detected" }
+        var parts: [String] = []
+        if maleCount > 0 { parts.append("男 \(maleCount)") }
+        if femaleCount > 0 { parts.append("女 \(femaleCount)") }
+        if neutralCount > 0 { parts.append("中性 \(neutralCount)") }
+        let breakdown = parts.isEmpty ? "" : "（\(parts.joined(separator: " · "))）"
+        return "\(totalSpeakers) 位參與者\(breakdown)"
+    }
 }
 
 public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
@@ -95,6 +179,9 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
     public var localeIdentifier: String
     public var isSample: Bool
     public var deviceName: String
+    public var isPasskeyProtected: Bool
+    public var passkeyCredentialId: String?
+    public var speakers: [SpeakerProfile]
     public var activitySamples: [ActivitySample]
     public var transcript: [TranscriptSegment]
     public var bookmarks: [BookmarkMarker]
@@ -108,6 +195,9 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
         localeIdentifier: String = "zh-TW",
         isSample: Bool = false,
         deviceName: String = "iPhone",
+        isPasskeyProtected: Bool = false,
+        passkeyCredentialId: String? = nil,
+        speakers: [SpeakerProfile] = [],
         activitySamples: [ActivitySample],
         transcript: [TranscriptSegment],
         bookmarks: [BookmarkMarker] = []
@@ -120,9 +210,48 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
         self.localeIdentifier = localeIdentifier
         self.isSample = isSample
         self.deviceName = deviceName
+        self.isPasskeyProtected = isPasskeyProtected
+        self.passkeyCredentialId = passkeyCredentialId
+        self.speakers = speakers
         self.activitySamples = activitySamples
         self.transcript = transcript
         self.bookmarks = bookmarks
+    }
+
+    public var participantSummary: ParticipantSummary {
+        let activeSpeakers = speakers.isEmpty ? derivedSpeakersFromTranscript() : speakers
+        let male = activeSpeakers.filter { $0.voiceEstimate == .male }.count
+        let female = activeSpeakers.filter { $0.voiceEstimate == .female }.count
+        let neutral = activeSpeakers.filter { $0.voiceEstimate == .neutral }.count
+        return ParticipantSummary(
+            totalSpeakers: activeSpeakers.count,
+            maleCount: male,
+            femaleCount: female,
+            neutralCount: neutral
+        )
+    }
+
+    private func derivedSpeakersFromTranscript() -> [SpeakerProfile] {
+        var map: [String: SpeakerProfile] = [:]
+        for seg in transcript where seg.kind == .speech {
+            let sid = seg.speakerId ?? seg.speakerLabel
+            let dur = max(0.5, seg.endTime - seg.startTime)
+            if var existing = map[sid] {
+                existing.speakingSeconds += dur
+                existing.segmentCount += 1
+                map[sid] = existing
+            } else {
+                map[sid] = SpeakerProfile(
+                    id: sid,
+                    displayName: seg.speakerLabel,
+                    voiceEstimate: seg.voiceEstimate ?? .neutral,
+                    averagePitchHz: seg.pitchHz ?? 0,
+                    speakingSeconds: dur,
+                    segmentCount: 1
+                )
+            }
+        }
+        return map.values.sorted { $0.id < $1.id }
     }
 
     public var speechRatio: Double {
@@ -141,6 +270,7 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
         guard !activitySamples.isEmpty else { return [] }
         var spikes: [ActivitySpike] = []
         var activeKind: ActivityKind? = nil
+        var activeSpeaker: String? = nil
         var startIdx = 0
         var peak: Double = 0
         var speechCounter = 0
@@ -153,7 +283,11 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
             let label: String
             if kind == .speech {
                 speechCounter += 1
-                label = "Speech burst #\(speechCounter)"
+                if let spk = activeSpeaker {
+                    label = "Speaker \(spk) · #\(speechCounter)"
+                } else {
+                    label = "Speech burst #\(speechCounter)"
+                }
             } else {
                 motionCounter += 1
                 label = "Ambient spike #\(motionCounter)"
@@ -164,7 +298,8 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
                 endTime: min(end, duration),
                 peakLevel: peak,
                 kind: kind,
-                label: label
+                label: label,
+                speakerId: activeSpeaker
             ))
         }
 
@@ -173,17 +308,21 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
                 if activeKind != nil {
                     flush(endIdx: max(startIdx, index - 1))
                     activeKind = nil
+                    activeSpeaker = nil
                     peak = 0
                 }
             } else if activeKind == nil {
                 activeKind = sample.kind
+                activeSpeaker = sample.speakerId
                 startIdx = index
                 peak = sample.level
             } else if activeKind == sample.kind {
                 peak = max(peak, sample.level)
+                if activeSpeaker == nil { activeSpeaker = sample.speakerId }
             } else {
                 flush(endIdx: max(startIdx, index - 1))
                 activeKind = sample.kind
+                activeSpeaker = sample.speakerId
                 startIdx = index
                 peak = sample.level
             }
@@ -204,6 +343,8 @@ public struct RecorderStateSnapshot: Codable, Sendable {
     public let elapsed: Double
     public let currentLevel: Double
     public let currentActivity: ActivityKind
+    public let currentSpeakerId: String?
+    public let detectedSpeakerCount: Int
     public let activeSessionId: String?
     public let playbackTime: Double
     public let isPlaying: Bool

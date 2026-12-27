@@ -3,10 +3,12 @@ import UIKit
 
 public struct RootAdaptiveView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
 
     @StateObject private var store = RecordingStore()
     @StateObject private var recorder = AudioRecorderEngine()
     @StateObject private var server = LANRemoteServer()
+    @StateObject private var passkeyManager = PasskeyAccessManager()
 
     @State private var isStealthPresented: Bool = false
     @State private var stealthFaceMode: StealthFaceMode = .pureBlack
@@ -45,7 +47,7 @@ public struct RootAdaptiveView: View {
                         if recorder.isRecording {
                             liveCaptureStudioView
                         } else if let selected = store.selectedSession {
-                            SessionDetailView(session: selected, recorder: recorder, store: store)
+                            SessionDetailView(session: selected, recorder: recorder, store: store, passkeyManager: passkeyManager)
                         } else {
                             ContentUnavailableView(
                                 "Select a Recording",
@@ -124,6 +126,11 @@ public struct RootAdaptiveView: View {
                 server.start(port: 8421)
             }
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background {
+                passkeyManager.lockAll()
+            }
+        }
     }
 
     // MARK: - Live Capture & Discreet Controls View
@@ -182,6 +189,24 @@ public struct RootAdaptiveView: View {
                                 : (recorder.currentActivity == .ambientMotion ? Color(red: 0.78, green: 0.48, blue: 0.10).opacity(0.18) : Color.secondary.opacity(0.12)),
                             in: Capsule()
                         )
+                }
+
+                if !recorder.liveSpeakers.isEmpty {
+                    HStack(spacing: 8) {
+                        Label("\(recorder.liveSpeakers.count) speakers", systemImage: "person.2.wave.2.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        ForEach(recorder.liveSpeakers) { spk in
+                            Text("\(spk.id)·\(spk.voiceEstimate.shortLabel)")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    recorder.currentSpeakerId == spk.id ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.14),
+                                    in: Capsule()
+                                )
+                        }
+                    }
                 }
 
                 // Live On-Device Transcript Preview
@@ -318,7 +343,7 @@ public struct RootAdaptiveView: View {
                             .tag(session.id)
                     } else {
                         NavigationLink {
-                            SessionDetailView(session: session, recorder: recorder, store: store)
+                            SessionDetailView(session: session, recorder: recorder, store: store, passkeyManager: passkeyManager)
                         } label: {
                             sessionRow(session)
                         }
@@ -337,6 +362,11 @@ public struct RootAdaptiveView: View {
     private func sessionRow(_ session: RecordingSession) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
+                if session.isPasskeyProtected {
+                    Image(systemName: passkeyManager.isLocked(session) ? "lock.fill" : "lock.open.fill")
+                        .font(.caption)
+                        .foregroundStyle(.tint)
+                }
                 Text(session.title)
                     .font(.headline)
                     .lineLimit(1)
@@ -348,8 +378,13 @@ public struct RootAdaptiveView: View {
             HStack(spacing: 10) {
                 Text("\(Int(session.speechRatio * 100))% speech")
                     .foregroundStyle(Color(red: 0.84, green: 0.23, blue: 0.18))
-                Text("\(Int(session.motionRatio * 100))% motion")
-                    .foregroundStyle(Color(red: 0.78, green: 0.48, blue: 0.10))
+                if !session.speakers.isEmpty {
+                    Text(session.participantSummary.conciseLabel)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("\(Int(session.motionRatio * 100))% motion")
+                        .foregroundStyle(Color(red: 0.78, green: 0.48, blue: 0.10))
+                }
                 Spacer()
                 Text(session.deviceName)
                     .foregroundStyle(.secondary)
@@ -377,6 +412,8 @@ public struct RootAdaptiveView: View {
                 elapsed: recorder.elapsed,
                 currentLevel: recorder.currentLevel,
                 currentActivity: recorder.currentActivity,
+                currentSpeakerId: recorder.currentSpeakerId,
+                detectedSpeakerCount: recorder.liveSpeakers.count,
                 activeSessionId: store.selectedSessionId,
                 playbackTime: recorder.playbackTime,
                 isPlaying: recorder.isPlaying,
@@ -388,12 +425,23 @@ public struct RootAdaptiveView: View {
             )
         }
 
+        server.isSessionLockedProvider = { session in
+            passkeyManager.isLocked(session)
+        }
+
+        server.onSetPasskeyProtection = { sessionId, enabled in
+            store.setPasskeyProtection(sessionId: sessionId, enabled: enabled)
+            if enabled {
+                passkeyManager.lock(sessionId: sessionId)
+            }
+        }
+
         server.sessionsProvider = {
             store.sessions
         }
 
         server.searchProvider = { query in
-            store.searchTranscripts(query: query).map { pair in
+            store.searchTranscripts(query: query, excludeLocked: true).map { pair in
                 [
                     "sessionId": pair.session.id,
                     "sessionTitle": pair.session.title,

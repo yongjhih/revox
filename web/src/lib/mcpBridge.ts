@@ -1,4 +1,5 @@
 import { computeActivitySpikes, formatTimecode } from "@/lib/sampleSessions"
+import { summarizeParticipants } from "@/lib/voiceDiarizer"
 import type { RecordingSession } from "@/types/revox"
 
 export const REVOX_MCP_CHANNEL = "revox-mcp-bridge"
@@ -22,6 +23,7 @@ export interface McpBridgeHandlers {
   getSessions: () => RecordingSession[]
   getActiveSessionId: () => string
   getPlaybackTime: () => number
+  isSessionLocked?: (session: RecordingSession) => boolean
   getStatus: () => {
     mode: string
     isRecording: boolean
@@ -63,6 +65,11 @@ export function attachReVoxMcpBridge(handlers: McpBridgeHandlers): () => void {
       channel.postMessage(response)
     }
 
+    const checkLocked = (session: RecordingSession) =>
+      handlers.isSessionLocked
+        ? handlers.isSessionLocked(session)
+        : Boolean(session.isPasskeyProtected)
+
     try {
       const sessions = handlers.getSessions()
       const input = msg.input ?? {}
@@ -75,6 +82,7 @@ export function attachReVoxMcpBridge(handlers: McpBridgeHandlers): () => void {
               s.activitySamples,
               s.duration
             )
+            const participants = summarizeParticipants(s.speakers ?? [])
             return {
               id: s.id,
               title: s.title,
@@ -83,6 +91,10 @@ export function attachReVoxMcpBridge(handlers: McpBridgeHandlers): () => void {
               durationFormatted: formatTimecode(s.duration),
               deviceName: s.deviceName,
               isSample: s.isSample,
+              isPasskeyProtected: Boolean(s.isPasskeyProtected),
+              isLocked: checkLocked(s),
+              participantCount: participants.totalSpeakers,
+              participantSummary: participants.conciseLabel,
               locale: s.localeIdentifier,
               transcriptSegments: s.transcript.length,
               speechBursts: spikes.filter((x) => x.kind === "speech").length,
@@ -105,6 +117,44 @@ export function attachReVoxMcpBridge(handlers: McpBridgeHandlers): () => void {
           break
         }
 
+        case "get_speakers_summary": {
+          const targetId =
+            typeof input.sessionId === "string" && input.sessionId
+              ? input.sessionId
+              : handlers.getActiveSessionId()
+          const session = sessions.find((s) => s.id === targetId)
+          if (!session) {
+            respond({ ok: false, error: `Session not found: ${targetId}` })
+            return
+          }
+          const summary = summarizeParticipants(session.speakers ?? [])
+          const totalSpeaking = (session.speakers ?? []).reduce(
+            (acc, spk) => acc + spk.speakingSeconds,
+            0
+          )
+          handlers.onToolExecuted(
+            "get_speakers_summary",
+            `${summary.totalSpeakers} speakers in ${session.title}`
+          )
+          respond({
+            ok: true,
+            result: {
+              sessionId: session.id,
+              title: session.title,
+              isPasskeyProtected: Boolean(session.isPasskeyProtected),
+              summary,
+              speakers: (session.speakers ?? []).map((spk) => ({
+                ...spk,
+                speakingSharePct:
+                  totalSpeaking > 0
+                    ? Math.round((spk.speakingSeconds / totalSpeaking) * 100)
+                    : 0,
+              })),
+            },
+          })
+          break
+        }
+
         case "get_recording_details": {
           const targetId =
             typeof input.sessionId === "string" && input.sessionId
@@ -113,6 +163,27 @@ export function attachReVoxMcpBridge(handlers: McpBridgeHandlers): () => void {
           const session = sessions.find((s) => s.id === targetId)
           if (!session) {
             respond({ ok: false, error: `Session not found: ${targetId}` })
+            return
+          }
+          if (checkLocked(session)) {
+            handlers.onToolExecuted(
+              "get_recording_details",
+              `Blocked (Passkey locked): ${session.title}`
+            )
+            respond({
+              ok: true,
+              result: {
+                id: session.id,
+                title: session.title,
+                locked: true,
+                requiresPasskey: true,
+                participantSummary: summarizeParticipants(
+                  session.speakers ?? []
+                ),
+                message:
+                  "This recording is protected by a Passkey. Unlock it interactively in ReVox before AI transcript access.",
+              },
+            })
             return
           }
           const spikes = computeActivitySpikes(
@@ -132,6 +203,8 @@ export function attachReVoxMcpBridge(handlers: McpBridgeHandlers): () => void {
               duration: session.duration,
               deviceName: session.deviceName,
               isSample: session.isSample,
+              speakers: session.speakers,
+              participantSummary: summarizeParticipants(session.speakers ?? []),
               bookmarks: session.bookmarks,
               activitySpikes: spikes,
               transcript: session.transcript,
@@ -148,12 +221,19 @@ export function attachReVoxMcpBridge(handlers: McpBridgeHandlers): () => void {
             segmentId: string
             startTime: number
             timecode: string
+            speakerId?: string | null
             speakerLabel: string
+            voiceEstimate?: string | null
             kind: string
             text: string
           }> = []
+          let skippedLockedCount = 0
 
           for (const s of sessions) {
+            if (checkLocked(s)) {
+              skippedLockedCount += 1
+              continue
+            }
             for (const seg of s.transcript) {
               if (
                 !query ||
@@ -166,7 +246,9 @@ export function attachReVoxMcpBridge(handlers: McpBridgeHandlers): () => void {
                   segmentId: seg.id,
                   startTime: seg.startTime,
                   timecode: formatTimecode(seg.startTime, true),
+                  speakerId: seg.speakerId ?? null,
                   speakerLabel: seg.speakerLabel,
+                  voiceEstimate: seg.voiceEstimate ?? null,
                   kind: seg.kind,
                   text: seg.text,
                 })
@@ -177,7 +259,15 @@ export function attachReVoxMcpBridge(handlers: McpBridgeHandlers): () => void {
             "search_transcripts",
             `Query "${query || "*"}" -> ${matches.length} hits`
           )
-          respond({ ok: true, result: { query, count: matches.length, matches } })
+          respond({
+            ok: true,
+            result: {
+              query,
+              count: matches.length,
+              skippedLockedSessions: skippedLockedCount,
+              matches,
+            },
+          })
           break
         }
 
@@ -226,6 +316,20 @@ export function attachReVoxMcpBridge(handlers: McpBridgeHandlers): () => void {
             typeof input.sessionId === "string" && input.sessionId
               ? input.sessionId
               : handlers.getActiveSessionId()
+          const targetSession = sessions.find((s) => s.id === targetId)
+          if (targetSession && checkLocked(targetSession)) {
+            respond({
+              ok: true,
+              result: {
+                locked: true,
+                requiresPasskey: true,
+                sessionId: targetId,
+                message:
+                  "Unlock this Passkey-protected recording in ReVox before seeking or playing.",
+              },
+            })
+            return
+          }
           const time = Number(input.timeSeconds ?? 0)
           const ok = handlers.seekTo(targetId, time)
           if (!ok) {

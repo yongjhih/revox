@@ -106,4 +106,50 @@ final class RecordingModelsTests: XCTestCase {
 
         XCTAssertEqual(decoded, original)
     }
+
+    func testVoiceDiarizerPitchAndSpeakerClustering() {
+        // Synthesize 125 Hz (male) and 220 Hz (female) sine buffers at 16 kHz
+        func sine(freq: Double, sr: Double = 16_000, count: Int = 1024) -> [Float] {
+            (0..<count).map { i in Float(0.6 * sin(2.0 * .pi * freq * Double(i) / sr)) }
+        }
+
+        let maleF0 = VoiceDiarizer.estimatePitchHz(samples: sine(freq: 125), sampleRate: 16_000)
+        let femaleF0 = VoiceDiarizer.estimatePitchHz(samples: sine(freq: 220), sampleRate: 16_000)
+        XCTAssertNotNil(maleF0)
+        XCTAssertNotNil(femaleF0)
+        XCTAssertEqual(maleF0 ?? 0, 125, accuracy: 3.0)
+        XCTAssertEqual(femaleF0 ?? 0, 220, accuracy: 4.0)
+
+        let diarizer = VoiceDiarizer()
+        let sA1 = diarizer.observe(.init(pitchHz: 120, brightness: 0.06, duration: 4.0))
+        let sA2 = diarizer.observe(.init(pitchHz: 124, brightness: 0.07, duration: 3.0))
+        let sB = diarizer.observe(.init(pitchHz: 218, brightness: 0.14, duration: 5.0))
+        let sC = diarizer.observe(.init(pitchHz: 175, brightness: 0.10, duration: 2.0))
+
+        XCTAssertEqual(sA1.id, "A")
+        XCTAssertEqual(sA2.id, "A")
+        XCTAssertEqual(sB.id, "B")
+        XCTAssertEqual(sC.id, "C")
+
+        let speakers = diarizer.currentSpeakers()
+        XCTAssertEqual(speakers.count, 3)
+        XCTAssertEqual(speakers[0].voiceEstimate, .male)
+        XCTAssertEqual(speakers[1].voiceEstimate, .female)
+        XCTAssertEqual(speakers[2].voiceEstimate, .neutral)
+
+        let session = RecordingSession(
+            title: "Multi-speaker",
+            duration: 20,
+            isPasskeyProtected: true,
+            speakers: speakers,
+            activitySamples: [],
+            transcript: []
+        )
+        XCTAssertTrue(session.isPasskeyProtected)
+        XCTAssertEqual(session.participantSummary.totalSpeakers, 3)
+        XCTAssertEqual(session.participantSummary.maleCount, 1)
+        XCTAssertEqual(session.participantSummary.femaleCount, 1)
+        XCTAssertEqual(session.participantSummary.neutralCount, 1)
+        XCTAssertEqual(session.participantSummary.conciseLabel, "3 位參與者（男 1 · 女 1 · 中性 1）")
+    }
 }

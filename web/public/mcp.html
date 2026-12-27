@@ -183,7 +183,13 @@
         duration: 210,
         deviceName: 'iPhone Duo (Sample)',
         isSample: true,
+        isPasskeyProtected: false,
         locale: 'zh-TW',
+        speakers: [
+          { id: 'A', displayName: 'Speaker A', voiceEstimate: 'male', averagePitchHz: 122, speakingSeconds: 61, segmentCount: 2 },
+          { id: 'B', displayName: 'Speaker B', voiceEstimate: 'female', averagePitchHz: 214, speakingSeconds: 35, segmentCount: 1 },
+          { id: 'C', displayName: 'Speaker C', voiceEstimate: 'male', averagePitchHz: 141, speakingSeconds: 26, segmentCount: 1 }
+        ],
         bookmarks: [
           { id: 'bm-1', time: 58.0, note: 'Timeline color separation decision' },
           { id: 'bm-2', time: 122.1, note: 'LAN + MCP Pages bridge spec' }
@@ -209,7 +215,12 @@
         duration: 185,
         deviceName: 'iPhone 18 Pro (Sample)',
         isSample: true,
+        isPasskeyProtected: true,
         locale: 'zh-TW',
+        speakers: [
+          { id: 'A', displayName: 'Speaker A', voiceEstimate: 'female', averagePitchHz: 224, speakingSeconds: 65, segmentCount: 2 },
+          { id: 'B', displayName: 'Speaker B', voiceEstimate: 'male', averagePitchHz: 129, speakingSeconds: 39, segmentCount: 1 }
+        ],
         bookmarks: [{ id: 'bm-f1', time: 8.2, note: 'Stealth screen feedback' }],
         activitySpikes: [
           { id: 'f-sp-1', startTime: 8, endTime: 42, kind: 'speech', label: 'Speech burst #1', peakLevel: 0.79 },
@@ -314,9 +325,48 @@
               duration: s.duration,
               deviceName: s.deviceName,
               isSample: s.isSample,
+              isPasskeyProtected: Boolean(s.isPasskeyProtected),
+              participantCount: (s.speakers || []).length,
               speechBursts: s.activitySpikes.filter((x) => x.kind === 'speech').length,
               motionSpikes: s.activitySpikes.filter((x) => x.kind === 'motion').length
             }))
+          };
+        }
+      },
+      {
+        name: 'get_speakers_summary',
+        description: 'Summarize how many speakers participated (Speaker A, B, C...), estimated voice gender profiles (male/female/neutral), average pitch Hz, and speaking share for a recording.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            sessionId: {
+              type: 'string',
+              description: 'Recording session ID (defaults to active session)'
+            }
+          },
+          additionalProperties: false
+        },
+        annotations: {
+          title: 'Get Speakers & Participant Summary',
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false
+        },
+        async execute(input = {}, { signal } = {}) {
+          const viaStudio = await callOpenStudioTab('get_speakers_summary', input, signal);
+          if (viaStudio) return viaStudio;
+          const found = FALLBACK_SESSIONS.find((s) => s.id === input.sessionId) || FALLBACK_SESSIONS[0];
+          const speakers = found.speakers || [];
+          return {
+            source: 'standalone-sample',
+            sessionId: found.id,
+            title: found.title,
+            totalSpeakers: speakers.length,
+            maleCount: speakers.filter((x) => x.voiceEstimate === 'male').length,
+            femaleCount: speakers.filter((x) => x.voiceEstimate === 'female').length,
+            neutralCount: speakers.filter((x) => x.voiceEstimate === 'neutral').length,
+            speakers
           };
         }
       },

@@ -28,6 +28,8 @@ public final class LANRemoteServer: ObservableObject {
     public var onSetStealth: ((Bool) -> Void)?
     public var onSeek: ((String?, Double) -> Void)?
     public var onAddBookmark: ((String?, Double, String) -> BookmarkMarker?)?
+    public var onSetPasskeyProtection: ((String, Bool) -> Void)?
+    public var isSessionLockedProvider: ((RecordingSession) -> Bool)?
 
     public var endpointURLString: String {
         "http://\(lanAddress):\(port)"
@@ -189,18 +191,37 @@ public final class LANRemoteServer: ObservableObject {
             }
 
         case ("GET", "/api/recordings"):
-            let list = sessionsProvider?() ?? []
+            let list = (sessionsProvider?() ?? []).map { session -> RecordingSession in
+                if isSessionLockedProvider?(session) == true {
+                    var redacted = session
+                    redacted.transcript = []
+                    return redacted
+                }
+                return session
+            }
             let data = (try? JSONEncoder.revox.encode(list)) ?? Data("[]".utf8)
             sendHTTP(connection: connection, status: "200 OK", body: data)
 
         case ("GET", _) where path.hasPrefix("/api/recordings/"):
             let id = String(path.dropFirst("/api/recordings/".count))
-            if let found = sessionsProvider?().first(where: { $0.id == id }),
-               let data = try? JSONEncoder.revox.encode(found) {
-                sendHTTP(connection: connection, status: "200 OK", body: data)
+            if let found = sessionsProvider?().first(where: { $0.id == id }) {
+                if isSessionLockedProvider?(found) == true {
+                    sendHTTP(connection: connection, status: "423 Locked", body: Data("{\"locked\":true,\"requiresPasskey\":true,\"error\":\"Passkey authorization required to access this recording.\"}".utf8))
+                } else if let data = try? JSONEncoder.revox.encode(found) {
+                    sendHTTP(connection: connection, status: "200 OK", body: data)
+                }
             } else {
                 sendHTTP(connection: connection, status: "404 Not Found", body: Data("{\"error\":\"Session not found\"}".utf8))
             }
+
+        case ("POST", "/api/passkey"):
+            let sid = (jsonBody["sessionId"] as? String) ?? ""
+            let enabled = (jsonBody["enabled"] as? Bool) ?? true
+            if !sid.isEmpty {
+                onSetPasskeyProtection?(sid, enabled)
+                lastEvent = enabled ? "Enabled Passkey lock for session" : "Updated Passkey lock"
+            }
+            sendHTTP(connection: connection, status: "200 OK", body: Data("{\"ok\":true,\"sessionId\":\"\(sid)\",\"isPasskeyProtected\":\(enabled)}".utf8))
 
         case ("GET", "/api/search"):
             let q = Self.queryValue(named: "q", from: query) ?? ""

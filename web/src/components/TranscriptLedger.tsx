@@ -1,6 +1,7 @@
 import {
   BookmarkIcon,
   SearchIcon,
+  UsersIcon,
   XIcon,
 } from "lucide-react"
 
@@ -22,10 +23,17 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { formatTimecode } from "@/lib/sampleSessions"
 import { cn } from "@/lib/utils"
-import type { TranscriptSegment } from "@/types/revox"
+import {
+  formatVoiceGenderLabel,
+  summarizeParticipants,
+} from "@/lib/voiceDiarizer"
+import type { SpeakerProfile, TranscriptSegment } from "@/types/revox"
 
 interface TranscriptLedgerProps {
   segments: TranscriptSegment[]
+  speakers: SpeakerProfile[]
+  selectedSpeakerId: string | null
+  onSelectSpeaker: (speakerId: string | null) => void
   livePartialTranscript?: string
   currentTime: number
   searchQuery: string
@@ -36,6 +44,9 @@ interface TranscriptLedgerProps {
 
 export function TranscriptLedger({
   segments,
+  speakers,
+  selectedSpeakerId,
+  onSelectSpeaker,
   livePartialTranscript,
   currentTime,
   searchQuery,
@@ -44,13 +55,17 @@ export function TranscriptLedger({
   onToggleSegmentBookmark,
 }: TranscriptLedgerProps) {
   const normalized = searchQuery.trim().toLowerCase()
-  const filtered = normalized
-    ? segments.filter(
-        (seg) =>
-          seg.text.toLowerCase().includes(normalized) ||
-          seg.speakerLabel.toLowerCase().includes(normalized)
-      )
-    : segments
+  const summary = summarizeParticipants(speakers)
+
+  const filtered = segments.filter((seg) => {
+    if (selectedSpeakerId && seg.speakerId !== selectedSpeakerId) return false
+    if (!normalized) return true
+    return (
+      seg.text.toLowerCase().includes(normalized) ||
+      seg.speakerLabel.toLowerCase().includes(normalized) ||
+      (seg.speakerId?.toLowerCase() === normalized)
+    )
+  })
 
   return (
     <section
@@ -88,14 +103,56 @@ export function TranscriptLedger({
           <span>
             {filtered.length} / {segments.length} lines
           </span>
-          {normalized ? <Badge variant="secondary">Filtered</Badge> : null}
+          {normalized || selectedSpeakerId ? (
+            <Badge variant="secondary">Filtered</Badge>
+          ) : null}
         </div>
       </div>
+
+      {speakers.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 border-b bg-secondary/35 px-4 py-2.5 md:px-6">
+          <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+            <UsersIcon className="size-3.5 text-primary" />
+            {summary.conciseLabel}
+          </span>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {speakers.map((spk) => {
+              const isSelected = selectedSpeakerId === spk.id
+              return (
+                <Button
+                  key={spk.id}
+                  size="xs"
+                  variant={isSelected ? "default" : "outline"}
+                  onClick={() =>
+                    onSelectSpeaker(isSelected ? null : spk.id)
+                  }
+                >
+                  <span className="font-semibold">{spk.displayName}</span>
+                  <span>· {formatVoiceGenderLabel(spk.voiceEstimate)}</span>
+                  <span className="tabular-tc opacity-75">
+                    ~{Math.round(spk.averagePitchHz)}Hz
+                  </span>
+                </Button>
+              )
+            })}
+            {selectedSpeakerId ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => onSelectSpeaker(null)}
+              >
+                All
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex flex-col gap-1.5 px-4 py-4 md:px-6">
           {livePartialTranscript ? (
-            <div className="grid grid-cols-[72px_4px_1fr] gap-3.5 rounded-md bg-selection-wash px-3 py-2.5">
+            <div className="grid grid-cols-[68px_4px_minmax(0,1fr)] gap-3.5 rounded-md bg-selection-wash px-3 py-2.5">
               <span className="tabular-tc pt-0.5 text-xs font-semibold text-destructive">
                 LIVE
               </span>
@@ -119,19 +176,22 @@ export function TranscriptLedger({
                 </EmptyMedia>
                 <EmptyTitle>No matching transcript lines</EmptyTitle>
                 <EmptyDescription>
-                  {searchQuery
-                    ? `No utterances matched "${searchQuery}". Try another term or clear the filter.`
+                  {searchQuery || selectedSpeakerId
+                    ? "No utterances matched the active search or speaker filter."
                     : "Start a recording or select a session with speech segments to review its lined transcript."}
                 </EmptyDescription>
               </EmptyHeader>
-              {searchQuery ? (
+              {searchQuery || selectedSpeakerId ? (
                 <EmptyContent>
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => onSearchChange("")}
+                    onClick={() => {
+                      onSearchChange("")
+                      onSelectSpeaker(null)
+                    }}
                   >
-                    Clear Search
+                    Reset Filters
                   </Button>
                 </EmptyContent>
               ) : null}
@@ -166,7 +226,10 @@ export function TranscriptLedger({
                   </button>
 
                   <span
-                    className={cn("mt-1 h-full min-h-8 w-1 rounded-full", seamClass)}
+                    className={cn(
+                      "mt-1 h-full min-h-8 w-1 rounded-full",
+                      seamClass
+                    )}
                     aria-hidden="true"
                   />
 
@@ -176,9 +239,18 @@ export function TranscriptLedger({
                     className="flex min-w-0 flex-col gap-1 text-left focus-visible:outline-none"
                   >
                     <div className="flex flex-wrap items-center gap-2">
+                      {seg.speakerId ? (
+                        <Badge variant="default">{seg.speakerId}</Badge>
+                      ) : null}
                       <span className="text-xs font-semibold text-primary">
                         {seg.speakerLabel}
                       </span>
+                      {seg.voiceEstimate ? (
+                        <Badge variant="secondary">
+                          {formatVoiceGenderLabel(seg.voiceEstimate)}
+                          {seg.pitchHz ? ` · ${Math.round(seg.pitchHz)}Hz` : ""}
+                        </Badge>
+                      ) : null}
                       <Badge variant="outline">
                         {seg.kind === "motion" ? "Movement" : "Speech"}
                       </Badge>

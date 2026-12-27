@@ -160,6 +160,30 @@ describe("attachReVoxMcpBridge", () => {
     const unknownRes = await invoke("nonexistent_tool")
     expect(unknownRes.ok).toBe(false)
 
+    // Passkey-protected recording (sample-field-taipei) is blocked from leaking transcript or seeking when locked
+    const lockedDetails = await invoke("get_recording_details", {
+      sessionId: "sample-field-taipei",
+    })
+    expect(lockedDetails.ok).toBe(true)
+    expect((lockedDetails.result as { locked: boolean }).locked).toBe(true)
+
+    const lockedSeek = await invoke("seek_playback", {
+      sessionId: "sample-field-taipei",
+      timeSeconds: 12,
+    })
+    expect(lockedSeek.ok).toBe(true)
+    expect((lockedSeek.result as { locked: boolean }).locked).toBe(true)
+
+    // Speaker summary read-only tool
+    const speakersRes = await invoke("get_speakers_summary", {
+      sessionId: SAMPLE_SESSIONS[0].id,
+    })
+    expect(speakersRes.ok).toBe(true)
+    expect(
+      (speakersRes.result as { summary: { totalSpeakers: number } }).summary
+        .totalSpeakers
+    ).toBe(3)
+
     client.close()
     cleanup()
   })

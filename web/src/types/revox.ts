@@ -1,5 +1,24 @@
 export type ActivityKind = "quiet" | "motion" | "speech"
 
+export type VoiceGenderEstimate = "male" | "female" | "neutral"
+
+export interface SpeakerProfile {
+  id: string // "A", "B", "C", ...
+  displayName: string
+  voiceEstimate: VoiceGenderEstimate
+  averagePitchHz: number
+  speakingSeconds: number
+  segmentCount: number
+}
+
+export interface ParticipantSummary {
+  totalSpeakers: number
+  maleCount: number
+  femaleCount: number
+  neutralCount: number
+  conciseLabel: string
+}
+
 export interface ActivitySample {
   id: number
   time: number
@@ -7,6 +26,7 @@ export interface ActivitySample {
   peakDb: number
   level: number
   kind: ActivityKind
+  speakerId?: string | null
 }
 
 export interface TranscriptSegment {
@@ -15,7 +35,10 @@ export interface TranscriptSegment {
   endTime: number
   text: string
   confidence: number
+  speakerId?: string | null
   speakerLabel: string
+  voiceEstimate?: VoiceGenderEstimate | null
+  pitchHz?: number | null
   kind: ActivityKind
   isBookmarked: boolean
 }
@@ -33,6 +56,7 @@ export interface ActivitySpike {
   peakLevel: number
   kind: Exclude<ActivityKind, "quiet">
   label: string
+  speakerId?: string | null
 }
 
 export interface RecordingSession {
@@ -45,6 +69,9 @@ export interface RecordingSession {
   localeIdentifier: string
   isSample: boolean
   deviceName: string
+  isPasskeyProtected?: boolean
+  passkeyCredentialId?: string | null
+  speakers: SpeakerProfile[]
   activitySamples: ActivitySample[]
   transcript: TranscriptSegment[]
   bookmarks: BookmarkMarker[]
@@ -59,6 +86,8 @@ export interface RecorderStateSnapshot {
   elapsed: number
   currentLevel: number
   currentActivity: ActivityKind
+  currentSpeakerId?: string | null
+  detectedSpeakerCount?: number
   activeSessionId: string | null
   playbackTime: number
   isPlaying: boolean
