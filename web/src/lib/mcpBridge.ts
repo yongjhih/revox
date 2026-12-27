@@ -48,6 +48,10 @@ export interface McpBridgeHandlers {
     timeSeconds: number,
     note: string
   ) => { id: string; time: number; note: string } | null
+  importYouTubeUrl?: (
+    url: string,
+    options?: { title?: string; transcriptText?: string }
+  ) => Promise<Record<string, unknown>>
   onToolExecuted: (tool: string, summary: string) => void
 }
 
@@ -490,6 +494,28 @@ export function attachReVoxMcpBridge(handlers: McpBridgeHandlers): () => void {
             `Bookmarked ${formatTimecode(marker.time, true)}`
           )
           respond({ ok: true, result: marker })
+          break
+        }
+
+        case "import_youtube_url": {
+          const url = String(input.url ?? "").trim()
+          if (!url) {
+            respond({ ok: false, error: "Missing required url parameter" })
+            return
+          }
+          if (!handlers.importYouTubeUrl) {
+            respond({ ok: false, error: "YouTube importer is unavailable" })
+            return
+          }
+          const result = await handlers.importYouTubeUrl(url, {
+            title: typeof input.title === "string" ? input.title : undefined,
+            transcriptText:
+              typeof input.transcriptText === "string"
+                ? input.transcriptText
+                : undefined,
+          })
+          handlers.onToolExecuted("import_youtube_url", `Imported ${url}`)
+          respond({ ok: true, result })
           break
         }
 

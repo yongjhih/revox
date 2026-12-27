@@ -207,4 +207,35 @@ final class RecordingModelsTests: XCTestCase {
         XCTAssertEqual(second.sessions[0].transcript[0].speakerLabel, "Alex")
         XCTAssertEqual(second.sessions[1].transcript[0].speakerLabel, "Alex")
     }
+
+    func testYouTubeURLParsingAndSessionBuilder() {
+        let watch = YouTubeInputImporter.parseURL("https://www.youtube.com/watch?v=XEzRZ35urlk&t=1m30s")
+        XCTAssertEqual(watch?.videoId, "XEzRZ35urlk")
+        XCTAssertEqual(watch?.startSeconds, 90)
+
+        let shortLink = YouTubeInputImporter.parseURL("https://youtu.be/8S0FDjFBj8o?t=45")
+        XCTAssertEqual(shortLink?.videoId, "8S0FDjFBj8o")
+        XCTAssertEqual(shortLink?.startSeconds, 45)
+
+        let shorts = YouTubeInputImporter.parseURL("https://www.youtube.com/shorts/dQw4w9WgXcQ")
+        XCTAssertEqual(shorts?.videoId, "dQw4w9WgXcQ")
+
+        XCTAssertNil(YouTubeInputImporter.parseURL("https://example.com/watch?v=123"))
+
+        let preset = YouTubeInputImporter.presets[0]
+        let parsed = YouTubeInputImporter.parseURL(preset.url)!
+        let session = YouTubeInputImporter.buildSession(
+            parsed: parsed,
+            title: preset.title,
+            channelName: preset.channel,
+            durationSeconds: preset.duration,
+            transcriptText: preset.sampleTranscript,
+            isPasskeyProtected: true
+        )
+        XCTAssertEqual(session.youtubeVideoId, "XEzRZ35urlk")
+        XCTAssertTrue(session.isPasskeyProtected)
+        XCTAssertEqual(session.activitySamples.count, 140)
+        XCTAssertEqual(session.speakers.count, 3)
+        XCTAssertEqual(session.transcript.count, 6)
+    }
 }

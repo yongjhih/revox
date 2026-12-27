@@ -689,6 +689,44 @@
           target.bookmarks.push(bm);
           return { source: 'standalone-sample', bookmark: bm };
         }
+      },
+      {
+        name: 'import_youtube_url',
+        description: 'Import a YouTube URL (with optional timed transcript/SRT/VTT text) as a test input recording in ReVox for synced timeline seeking and speaker analysis. Only invoke when explicitly requested by the human user.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            url: {
+              type: 'string',
+              description: 'YouTube watch, youtu.be, shorts, or live URL'
+            },
+            title: {
+              type: 'string',
+              description: 'Optional custom session title'
+            },
+            transcriptText: {
+              type: 'string',
+              description: 'Optional timed transcript lines (0:12 Speaker A: ...) or SRT/VTT captions'
+            }
+          },
+          required: ['url'],
+          additionalProperties: false
+        },
+        annotations: {
+          title: 'Import YouTube URL as Test Input',
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: true
+        },
+        async execute(input, { signal } = {}) {
+          const viaStudio = await callOpenStudioTab('import_youtube_url', input, signal);
+          if (viaStudio) return viaStudio;
+          return {
+            ok: false,
+            error: 'Open index.html (ReVox Studio) in a browser tab to load the synchronized YouTube test session.'
+          };
+        }
       }
     ];
 

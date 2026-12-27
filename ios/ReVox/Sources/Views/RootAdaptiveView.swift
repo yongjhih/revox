@@ -16,6 +16,7 @@ public struct RootAdaptiveView: View {
     @State private var liveFilter: TimelineActivityFilter = .all
     @State private var showRemoteSheetInSplit: Bool = false
     @State private var showPeopleSheetInSplit: Bool = false
+    @State private var showYouTubeImportSheet: Bool = false
     @State private var filterPersonId: String? = nil
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
 
@@ -33,6 +34,11 @@ public struct RootAdaptiveView: View {
                             .navigationTitle("ReVox")
                             .toolbar {
                                 ToolbarItemGroup(placement: .topBarTrailing) {
+                                    Button {
+                                        showYouTubeImportSheet = true
+                                    } label: {
+                                        Label("YouTube URL", systemImage: "play.rectangle.fill")
+                                    }
                                     Button {
                                         showPeopleSheetInSplit = true
                                     } label: {
@@ -105,6 +111,15 @@ public struct RootAdaptiveView: View {
                         NavigationStack {
                             libraryListView(isSplitView: false)
                                 .navigationTitle("Library")
+                                .toolbar {
+                                    ToolbarItem(placement: .topBarTrailing) {
+                                        Button {
+                                            showYouTubeImportSheet = true
+                                        } label: {
+                                            Label("YouTube Test Input", systemImage: "play.rectangle.fill")
+                                        }
+                                    }
+                                }
                         }
                         .tabItem {
                             Label("Library", systemImage: "waveform.path.ecg")
@@ -132,6 +147,14 @@ public struct RootAdaptiveView: View {
                             Label("Remote", systemImage: "dot.radiowaves.left.and.right")
                         }
                     }
+                }
+            }
+        }
+        .sheet(isPresented: $showYouTubeImportSheet) {
+            YouTubeImportSheetView { session, startSeconds in
+                store.add(session)
+                if !session.isPasskeyProtected {
+                    recorder.seek(to: startSeconds, in: session)
                 }
             }
         }

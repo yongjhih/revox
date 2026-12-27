@@ -511,7 +511,7 @@ export function RemoteInspector({
                   <span className="text-xs font-semibold text-foreground">
                     MCP Pages Endpoint
                   </span>
-                  <Badge variant="secondary">10 WebMCP tools</Badge>
+                  <Badge variant="secondary">11 WebMCP tools</Badge>
                 </div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   Open the static MCP Page alongside your local AI assistant via{" "}

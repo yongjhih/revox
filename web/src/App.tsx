@@ -25,6 +25,8 @@ import {
 } from "@/components/ActivityTimeline"
 import { RemoteInspector } from "@/components/RemoteInspector"
 import { TranscriptLedger } from "@/components/TranscriptLedger"
+import { YouTubeImportDialog } from "@/components/YouTubeImportDialog"
+import { YouTubePlayerStrip } from "@/components/YouTubePlayerStrip"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -66,6 +68,11 @@ import {
   summarizeParticipants,
 } from "@/lib/voiceDiarizer"
 import { reconcileVoicePeople } from "@/lib/voicePersonRegistry"
+import {
+  buildYouTubeTestSession,
+  fetchYouTubeOEmbed,
+  parseYouTubeUrl,
+} from "@/lib/youtubeInput"
 import type {
   ActivityKind,
   ActivitySample,
@@ -99,6 +106,7 @@ export function App() {
   // Playback state
   const [isPlaying, setIsPlaying] = React.useState(false)
   const [currentTime, setCurrentTime] = React.useState(58.0)
+  const [ytSeekVersion, setYtSeekVersion] = React.useState(0)
   const [playbackRate, setPlaybackRate] = React.useState("1")
   const [skipSilence, setSkipSilence] = React.useState(false)
   const [activityFilter, setActivityFilter] =
@@ -413,6 +421,9 @@ export function App() {
       }
       const clamped = Math.min(Math.max(0, seconds), Math.max(0.1, session.duration))
       setCurrentTime(Number(clamped.toFixed(2)))
+      if (session.youtubeVideoId) {
+        setYtSeekVersion((v) => v + 1)
+      }
       if (audioElRef.current && session.audioObjectUrl) {
         audioElRef.current.currentTime = clamped
       }
@@ -571,6 +582,57 @@ export function App() {
       (s.speakers ?? []).some((spk) => spk.personId === filterPersonId)
     )
   }, [filterPersonId, sessions])
+
+  const handleImportYouTubeSession = React.useCallback(
+    (session: RecordingSession, startSeconds: number) => {
+      const reconciled = applyReconciledSessions([session, ...sessions])
+      const imported = reconciled.sessions[0]
+      setActiveSessionId(imported.id)
+      setSelectedSpeakerId(null)
+      setPasskeyError(null)
+      setIsPlaying(false)
+      setCurrentTime(startSeconds)
+      setYtSeekVersion((v) => v + 1)
+      appendMcpLog("import_youtube_url", `Loaded ${imported.title}`, "remote-ui")
+    },
+    [appendMcpLog, applyReconciledSessions, sessions]
+  )
+
+  const handleImportYouTubeFromMcp = React.useCallback(
+    async (
+      url: string,
+      options?: { title?: string; transcriptText?: string }
+    ): Promise<Record<string, unknown>> => {
+      const parsed = parseYouTubeUrl(url)
+      if (!parsed) {
+        return { ok: false, error: `Invalid YouTube URL: ${url}` }
+      }
+      const meta = await fetchYouTubeOEmbed(parsed.canonicalUrl)
+      const session = buildYouTubeTestSession({
+        parsed,
+        title:
+          options?.title?.trim() ||
+          meta?.title ||
+          `YouTube Test (${parsed.videoId})`,
+        channelName: meta?.authorName || "YouTube",
+        transcriptText: options?.transcriptText,
+      })
+      const reconciled = applyReconciledSessions([session, ...sessions])
+      const imported = reconciled.sessions[0]
+      setActiveSessionId(imported.id)
+      setCurrentTime(parsed.startSeconds)
+      setYtSeekVersion((v) => v + 1)
+      return {
+        ok: true,
+        sessionId: imported.id,
+        videoId: parsed.videoId,
+        title: imported.title,
+        duration: imported.duration,
+        speakers: imported.speakers.length,
+      }
+    },
+    [applyReconciledSessions, sessions]
+  )
 
   const handleConnectLan = React.useCallback(async () => {
     setConnectionMode("connecting")
@@ -775,6 +837,7 @@ export function App() {
       seekTo: (sid, t) => handleSeek(t, sid),
       controlRecording: handleControlRecording,
       addBookmark: (sid, t, note) => handleAddBookmark(sid, t, note),
+      importYouTubeUrl: handleImportYouTubeFromMcp,
       onToolExecuted: (tool, summary) =>
         appendMcpLog(tool, summary, "mcp-page"),
     })
@@ -785,6 +848,7 @@ export function App() {
     currentTime,
     handleAddBookmark,
     handleControlRecording,
+    handleImportYouTubeFromMcp,
     handleSeek,
     isPaused,
     isRecording,
@@ -902,6 +966,8 @@ export function App() {
             {isStealthActive ? "ON" : "OFF"}
           </span>
         </Button>
+
+        <YouTubeImportDialog onImportSession={handleImportYouTubeSession} />
       </div>
 
       {voicePeople.length > 0 ? (
@@ -1007,7 +1073,7 @@ export function App() {
           <CpuIcon className="size-3.5" />
           MCP Page
         </a>
-        <span className="tabular-tc text-[11px]">10 WebMCP tools</span>
+        <span className="tabular-tc text-[11px]">11 WebMCP tools</span>
       </div>
     </div>
   )
@@ -1298,6 +1364,20 @@ export function App() {
             </section>
           ) : (
             <>
+              {!isRecording && activeSession.youtubeVideoId ? (
+                <YouTubePlayerStrip
+                  videoId={activeSession.youtubeVideoId}
+                  canonicalUrl={
+                    activeSession.youtubeUrl ||
+                    `https://www.youtube.com/watch?v=${activeSession.youtubeVideoId}`
+                  }
+                  seekVersion={ytSeekVersion}
+                  targetSeekSeconds={currentTime}
+                  isPlaying={isPlaying}
+                  playbackRate={Number(playbackRate) || 1}
+                />
+              ) : null}
+
               <ActivityTimeline
                 samples={displayedSamples}
                 spikes={activeSpikes}

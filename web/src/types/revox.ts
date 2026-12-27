@@ -94,6 +94,8 @@ export interface RecordingSession {
   localeIdentifier: string
   isSample: boolean
   deviceName: string
+  youtubeVideoId?: string | null
+  youtubeUrl?: string | null
   isPasskeyProtected?: boolean
   passkeyCredentialId?: string | null
   speakers: SpeakerProfile[]

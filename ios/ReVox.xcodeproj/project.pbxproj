@@ -12,6 +12,8 @@
 		AA00010D2D00000100000001 /* VoiceDiarizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00020E2D00000100000001 /* VoiceDiarizer.swift */; };
 		AA00010F2D00000100000001 /* VoicePersonRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002102D00000100000001 /* VoicePersonRegistry.swift */; };
 		AA0001102D00000100000001 /* PeopleDirectoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002112D00000100000001 /* PeopleDirectoryView.swift */; };
+		AA0001112D00000100000001 /* YouTubeInputImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002122D00000100000001 /* YouTubeInputImporter.swift */; };
+		AA0001122D00000100000001 /* YouTubePlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002132D00000100000001 /* YouTubePlayerView.swift */; };
 		AA00010E2D00000100000001 /* PasskeyAccessManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00020F2D00000100000001 /* PasskeyAccessManager.swift */; };
 		AA0001032D00000100000001 /* SpeechTranscriber.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002032D00000100000001 /* SpeechTranscriber.swift */; };
 		AA0001042D00000100000001 /* AudioRecorderEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002042D00000100000001 /* AudioRecorderEngine.swift */; };
@@ -32,6 +34,8 @@
 		AA00020E2D00000100000001 /* VoiceDiarizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceDiarizer.swift; sourceTree = "<group>"; };
 		AA0002102D00000100000001 /* VoicePersonRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoicePersonRegistry.swift; sourceTree = "<group>"; };
 		AA0002112D00000100000001 /* PeopleDirectoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeopleDirectoryView.swift; sourceTree = "<group>"; };
+		AA0002122D00000100000001 /* YouTubeInputImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeInputImporter.swift; sourceTree = "<group>"; };
+		AA0002132D00000100000001 /* YouTubePlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubePlayerView.swift; sourceTree = "<group>"; };
 		AA00020F2D00000100000001 /* PasskeyAccessManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasskeyAccessManager.swift; sourceTree = "<group>"; };
 		AA0002032D00000100000001 /* SpeechTranscriber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechTranscriber.swift; sourceTree = "<group>"; };
 		AA0002042D00000100000001 /* AudioRecorderEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRecorderEngine.swift; sourceTree = "<group>"; };
@@ -92,6 +96,7 @@
 				AA0002022D00000100000001 /* RecordingModels.swift */,
 				AA00020E2D00000100000001 /* VoiceDiarizer.swift */,
 				AA0002102D00000100000001 /* VoicePersonRegistry.swift */,
+				AA0002122D00000100000001 /* YouTubeInputImporter.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -117,6 +122,7 @@
 				AA00020A2D00000100000001 /* RemoteBridgeView.swift */,
 				AA00020B2D00000100000001 /* RootAdaptiveView.swift */,
 				AA0002112D00000100000001 /* PeopleDirectoryView.swift */,
+				AA0002132D00000100000001 /* YouTubePlayerView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -198,6 +204,8 @@
 				AA00010D2D00000100000001 /* VoiceDiarizer.swift in Sources */,
 				AA00010F2D00000100000001 /* VoicePersonRegistry.swift in Sources */,
 				AA0001102D00000100000001 /* PeopleDirectoryView.swift in Sources */,
+				AA0001112D00000100000001 /* YouTubeInputImporter.swift in Sources */,
+				AA0001122D00000100000001 /* YouTubePlayerView.swift in Sources */,
 				AA00010E2D00000100000001 /* PasskeyAccessManager.swift in Sources */,
 				AA0001032D00000100000001 /* SpeechTranscriber.swift in Sources */,
 				AA0001042D00000100000001 /* AudioRecorderEngine.swift in Sources */,

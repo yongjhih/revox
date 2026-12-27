@@ -185,6 +185,8 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
     public var localeIdentifier: String
     public var isSample: Bool
     public var deviceName: String
+    public var youtubeVideoId: String?
+    public var youtubeUrl: String?
     public var isPasskeyProtected: Bool
     public var passkeyCredentialId: String?
     public var speakers: [SpeakerProfile]
@@ -201,6 +203,8 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
         localeIdentifier: String = "zh-TW",
         isSample: Bool = false,
         deviceName: String = "iPhone",
+        youtubeVideoId: String? = nil,
+        youtubeUrl: String? = nil,
         isPasskeyProtected: Bool = false,
         passkeyCredentialId: String? = nil,
         speakers: [SpeakerProfile] = [],
@@ -216,6 +220,8 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
         self.localeIdentifier = localeIdentifier
         self.isSample = isSample
         self.deviceName = deviceName
+        self.youtubeVideoId = youtubeVideoId
+        self.youtubeUrl = youtubeUrl
         self.isPasskeyProtected = isPasskeyProtected
         self.passkeyCredentialId = passkeyCredentialId
         self.speakers = speakers

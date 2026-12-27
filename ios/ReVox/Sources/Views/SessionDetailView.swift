@@ -10,6 +10,8 @@ public struct SessionDetailView: View {
     @State private var filter: TimelineActivityFilter = .all
     @State private var selectedSpeakerId: String? = nil
     @State private var showExportSheet: Bool = false
+    @State private var ytSeekTrigger: Int = 0
+    @State private var showYouTubeVideo: Bool = true
 
     private let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
 
@@ -212,6 +214,33 @@ public struct SessionDetailView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                // Inline synchronized YouTube test input player when session originates from a YouTube URL
+                if let videoId = session.youtubeVideoId {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Label("YouTube Test Input", systemImage: "play.rectangle.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color(red: 0.84, green: 0.23, blue: 0.18))
+                            Spacer()
+                            Button(showYouTubeVideo ? "Hide Video" : "Show Video") {
+                                showYouTubeVideo.toggle()
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+
+                        if showYouTubeVideo {
+                            YouTubePlayerView(
+                                videoId: videoId,
+                                seekTrigger: ytSeekTrigger,
+                                seekSeconds: activePlaybackTime,
+                                isPlaying: isPlayingThisSession
+                            )
+                            .frame(height: 205)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                    }
+                }
+
                 // Visual Speech & Movement Seek Timeline
                 ActivityTimelineView(
                     samples: session.activitySamples,
@@ -224,10 +253,19 @@ public struct SessionDetailView: View {
                     filter: $filter,
                     skipSilence: $recorder.skipSilenceEnabled,
                     playbackRate: recorder.playbackRate,
-                    onSeek: { t in recorder.seek(to: t, in: session) },
+                    onSeek: { t in
+                        recorder.seek(to: t, in: session)
+                        ytSeekTrigger += 1
+                    },
                     onTogglePlay: { recorder.loadAndTogglePlay(session: session) },
-                    onPrevSpike: { recorder.jumpToPreviousActivity(in: session, kindFilter: filter.activityKind) },
-                    onNextSpike: { recorder.jumpToNextActivity(in: session, kindFilter: filter.activityKind) },
+                    onPrevSpike: {
+                        recorder.jumpToPreviousActivity(in: session, kindFilter: filter.activityKind)
+                        ytSeekTrigger += 1
+                    },
+                    onNextSpike: {
+                        recorder.jumpToNextActivity(in: session, kindFilter: filter.activityKind)
+                        ytSeekTrigger += 1
+                    },
                     onCycleRate: {
                         if let idx = rates.firstIndex(of: recorder.playbackRate) {
                             recorder.setPlaybackRate(rates[(idx + 1) % rates.count])
@@ -317,6 +355,7 @@ public struct SessionDetailView: View {
                                 ForEach(visibleSpikes) { spike in
                                     Button {
                                         recorder.seek(to: spike.startTime, in: session)
+                                        ytSeekTrigger += 1
                                     } label: {
                                         HStack(spacing: 6) {
                                             Circle()
@@ -391,6 +430,7 @@ public struct SessionDetailView: View {
         return HStack(alignment: .top, spacing: 12) {
             Button {
                 recorder.seek(to: segment.startTime, in: session)
+                ytSeekTrigger += 1
             } label: {
                 HStack(alignment: .top, spacing: 10) {
                     Text(TimecodeFormatter.format(segment.startTime, showTenths: true))
