@@ -1,6 +1,11 @@
 import { computeActivitySpikes, formatTimecode } from "@/lib/sampleSessions"
 import { summarizeParticipants } from "@/lib/voiceDiarizer"
-import type { RecordingSession } from "@/types/revox"
+import {
+  findRecordingsByPerson,
+  reconcileVoicePeople,
+  searchVoicePeople,
+} from "@/lib/voicePersonRegistry"
+import type { RecordingSession, VoicePerson } from "@/types/revox"
 
 export const REVOX_MCP_CHANNEL = "revox-mcp-bridge"
 
@@ -21,6 +26,7 @@ export interface McpBridgeResponse {
 
 export interface McpBridgeHandlers {
   getSessions: () => RecordingSession[]
+  getPeople?: () => VoicePerson[]
   getActiveSessionId: () => string
   getPlaybackTime: () => number
   isSessionLocked?: (session: RecordingSession) => boolean
@@ -112,6 +118,99 @@ export function attachReVoxMcpBridge(handlers: McpBridgeHandlers): () => void {
               status: handlers.getStatus(),
               activeSessionId: handlers.getActiveSessionId(),
               recordings: items,
+            },
+          })
+          break
+        }
+
+        case "list_people": {
+          const query = String(input.query ?? "").trim()
+          const allPeople =
+            handlers.getPeople?.() ?? reconcileVoicePeople(sessions).people
+          const matched = searchVoicePeople(query, allPeople)
+          handlers.onToolExecuted(
+            "list_people",
+            `Returned ${matched.length} cross-recording voice profiles`
+          )
+          respond({
+            ok: true,
+            result: {
+              query,
+              totalPeople: matched.length,
+              people: matched.map((p) => ({
+                id: p.id,
+                code: p.code,
+                name: p.name,
+                voiceEstimate: p.voiceEstimate,
+                meanPitchHz: p.meanPitchHz,
+                sessionCount: p.sessionIds.length,
+                sessionIds: p.sessionIds,
+                totalSpeakingSeconds: p.totalSpeakingSeconds,
+              })),
+            },
+          })
+          break
+        }
+
+        case "find_recordings_by_person": {
+          const query = String(input.person ?? input.query ?? "").trim()
+          const reconciled = handlers.getPeople
+            ? { sessions, people: handlers.getPeople() }
+            : reconcileVoicePeople(sessions)
+          const matchedPeople = searchVoicePeople(query, reconciled.people)
+          const person = matchedPeople[0]
+          if (!person) {
+            respond({
+              ok: true,
+              result: { query, found: false, recordings: [] },
+            })
+            return
+          }
+          const matches = findRecordingsByPerson(person.id, reconciled.sessions)
+          const enriched = matches.map((m) => {
+            const session = reconciled.sessions.find(
+              (s) => s.id === m.sessionId
+            )
+            const locked = session ? checkLocked(session) : m.isPasskeyProtected
+            const excerpts =
+              !locked && session
+                ? session.transcript
+                    .filter(
+                      (t) =>
+                        t.personId === person.id || t.speakerId === m.speakerId
+                    )
+                    .slice(0, 3)
+                    .map((t) => ({
+                      timecode: formatTimecode(t.startTime, true),
+                      startTime: t.startTime,
+                      text: t.text,
+                    }))
+                : []
+            return {
+              ...m,
+              firstTimecode: formatTimecode(m.firstTimestamp, true),
+              locked,
+              requiresPasskey: locked,
+              excerpts,
+            }
+          })
+          handlers.onToolExecuted(
+            "find_recordings_by_person",
+            `${person.name} -> ${enriched.length} recordings`
+          )
+          respond({
+            ok: true,
+            result: {
+              query,
+              found: true,
+              person: {
+                id: person.id,
+                code: person.code,
+                name: person.name,
+                voiceEstimate: person.voiceEstimate,
+                meanPitchHz: person.meanPitchHz,
+              },
+              recordings: enriched,
             },
           })
           break

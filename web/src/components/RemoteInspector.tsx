@@ -7,7 +7,10 @@ import {
   CpuIcon,
   ExternalLinkIcon,
   EyeOffIcon,
+  LockIcon,
+  PencilIcon,
   RadioIcon,
+  UsersIcon,
   WifiIcon,
   WifiOffIcon,
 } from "lucide-react"
@@ -28,16 +31,26 @@ import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { formatTimecode } from "@/lib/sampleSessions"
 import { cn } from "@/lib/utils"
+import { formatVoiceGenderLabel } from "@/lib/voiceDiarizer"
+import {
+  findRecordingsByPerson,
+  searchVoicePeople,
+} from "@/lib/voicePersonRegistry"
 import type {
   ActivitySpike,
   BookmarkMarker,
   ConnectionMode,
   McpToolLogEntry,
+  RecordingSession,
+  VoicePerson,
 } from "@/types/revox"
 
 interface RemoteInspectorProps {
   spikes: ActivitySpike[]
   bookmarks: BookmarkMarker[]
+  people: VoicePerson[]
+  sessions: RecordingSession[]
+  filterPersonId: string | null
   connectionMode: ConnectionMode
   connectionError: string | null
   deviceName: string
@@ -46,6 +59,9 @@ interface RemoteInspectorProps {
   isStealthActive: boolean
   liveLevel: number
   mcpLogs: McpToolLogEntry[]
+  onSelectFilterPerson: (personId: string | null) => void
+  onRenamePerson: (personId: string, newName: string) => void
+  onOpenPersonRecording: (sessionId: string, firstTimestamp: number) => void
   onLanUrlChange: (value: string) => void
   onLanPinChange: (value: string) => void
   onConnectLan: () => void
@@ -61,6 +77,9 @@ const AI_PROXY_DASHBOARD_URL = `https://yongjhih.github.io/ai-proxy/dashboard#ad
 export function RemoteInspector({
   spikes,
   bookmarks,
+  people,
+  sessions,
+  filterPersonId,
   connectionMode,
   connectionError,
   deviceName,
@@ -69,6 +88,9 @@ export function RemoteInspector({
   isStealthActive,
   liveLevel,
   mcpLogs,
+  onSelectFilterPerson,
+  onRenamePerson,
+  onOpenPersonRecording,
   onLanUrlChange,
   onLanPinChange,
   onConnectLan,
@@ -77,6 +99,16 @@ export function RemoteInspector({
   onSeek,
 }: RemoteInspectorProps) {
   const [copiedCmd, setCopiedCmd] = React.useState(false)
+  const [peopleQuery, setPeopleQuery] = React.useState("")
+  const [editingPersonId, setEditingPersonId] = React.useState<string | null>(
+    null
+  )
+  const [draftPersonName, setDraftPersonName] = React.useState("")
+
+  const visiblePeople = React.useMemo(
+    () => searchVoicePeople(peopleQuery, people),
+    [people, peopleQuery]
+  )
 
   const copyCommand = async () => {
     try {
@@ -94,15 +126,19 @@ export function RemoteInspector({
       className="flex h-full min-h-0 flex-col border-l bg-secondary/35"
     >
       <Tabs defaultValue="peaks" className="flex min-h-0 flex-1 flex-col">
-        <div className="border-b px-4 py-3">
+        <div className="border-b px-3 py-3">
           <TabsList className="w-full">
             <TabsTrigger value="peaks" className="flex-1">
               <ActivityIcon />
               Peaks
             </TabsTrigger>
+            <TabsTrigger value="people" className="flex-1">
+              <UsersIcon />
+              People
+            </TabsTrigger>
             <TabsTrigger value="remote" className="flex-1">
               <RadioIcon />
-              Remote
+              LAN
             </TabsTrigger>
             <TabsTrigger value="mcp" className="flex-1">
               <CpuIcon />
@@ -186,6 +222,145 @@ export function RemoteInspector({
                     ))}
                   </div>
                 )}
+              </div>
+            </div>
+          </ScrollArea>
+        </TabsContent>
+
+        <TabsContent value="people" className="min-h-0 flex-1">
+          <ScrollArea className="h-full">
+            <div className="flex flex-col gap-3 p-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-foreground">
+                  Cross-Recording Voice Profiles
+                </h3>
+                <span className="tabular-tc text-xs text-muted-foreground">
+                  {visiblePeople.length}
+                </span>
+              </div>
+
+              <Input
+                value={peopleQuery}
+                onChange={(e) => setPeopleQuery(e.target.value)}
+                placeholder="Search Person, P1, 男聲, 女聲..."
+                aria-label="Search cross-recording people"
+              />
+
+              <div className="flex flex-col gap-2">
+                {visiblePeople.map((person) => {
+                  const isFiltered = filterPersonId === person.id
+                  const matches = findRecordingsByPerson(person.id, sessions)
+                  const isEditing = editingPersonId === person.id
+
+                  return (
+                    <div
+                      key={person.id}
+                      className={cn(
+                        "flex flex-col gap-2 rounded-md border bg-card p-3 transition-colors",
+                        isFiltered ? "border-primary bg-selection-wash/60" : ""
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        {isEditing ? (
+                          <div className="flex flex-1 items-center gap-1.5">
+                            <Input
+                              value={draftPersonName}
+                              onChange={(e) =>
+                                setDraftPersonName(e.target.value)
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && draftPersonName.trim()) {
+                                  onRenamePerson(person.id, draftPersonName)
+                                  setEditingPersonId(null)
+                                }
+                              }}
+                              aria-label="Rename person"
+                            />
+                            <Button
+                              size="xs"
+                              onClick={() => {
+                                if (draftPersonName.trim()) {
+                                  onRenamePerson(person.id, draftPersonName)
+                                }
+                                setEditingPersonId(null)
+                              }}
+                            >
+                              Save
+                            </Button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSelectFilterPerson(
+                                isFiltered ? null : person.id
+                              )
+                            }
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          >
+                            <Badge variant={isFiltered ? "default" : "secondary"}>
+                              {person.code}
+                            </Badge>
+                            <span className="truncate text-xs font-semibold text-foreground">
+                              {person.name}
+                            </span>
+                            <Badge variant="outline">
+                              {formatVoiceGenderLabel(person.voiceEstimate)}
+                            </Badge>
+                          </button>
+                        )}
+
+                        {!isEditing ? (
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            onClick={() => {
+                              setEditingPersonId(person.id)
+                              setDraftPersonName(person.name)
+                            }}
+                            aria-label={`Rename ${person.name}`}
+                          >
+                            <PencilIcon />
+                          </Button>
+                        ) : null}
+                      </div>
+
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-tc">
+                        <span>
+                          {person.sessionIds.length} 場錄音 · ~
+                          {Math.round(person.meanPitchHz)} Hz
+                        </span>
+                        <span>{Math.round(person.totalSpeakingSeconds)}s</span>
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        {matches.map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() =>
+                              onOpenPersonRecording(
+                                m.sessionId,
+                                m.firstTimestamp
+                              )
+                            }
+                            className="flex items-center justify-between gap-2 rounded bg-secondary/70 px-2 py-1.5 text-left text-[11px] hover:bg-accent"
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5 truncate text-foreground">
+                              {m.isPasskeyProtected ? (
+                                <LockIcon className="size-3 shrink-0 text-primary" />
+                              ) : null}
+                              <span className="truncate">{m.sessionTitle}</span>
+                            </span>
+                            <span className="tabular-tc shrink-0 text-muted-foreground">
+                              {formatTimecode(m.firstTimestamp)}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )
+                })}
               </div>
             </div>
           </ScrollArea>
@@ -336,7 +511,7 @@ export function RemoteInspector({
                   <span className="text-xs font-semibold text-foreground">
                     MCP Pages Endpoint
                   </span>
-                  <Badge variant="secondary">8 WebMCP tools</Badge>
+                  <Badge variant="secondary">10 WebMCP tools</Badge>
                 </div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   Open the static MCP Page alongside your local AI assistant via{" "}

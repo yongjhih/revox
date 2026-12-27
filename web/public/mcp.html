@@ -371,6 +371,79 @@
         }
       },
       {
+        name: 'list_people',
+        description: 'List all cross-recording recognized people (voiceprint clusters across sessions) with estimated voice gender, pitch Hz, and how many recordings each person participated in.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: {
+              type: 'string',
+              description: 'Optional filter by person name, code (P1/P2), or gender (male/female/男聲/女聲)'
+            }
+          },
+          additionalProperties: false
+        },
+        annotations: {
+          title: 'List Cross-Recording People',
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false
+        },
+        async execute(input = {}, { signal } = {}) {
+          const viaStudio = await callOpenStudioTab('list_people', input, signal);
+          if (viaStudio) return viaStudio;
+          if (lanBaseUrl) {
+            return callLanApi('/api/people', 'GET', null, signal);
+          }
+          return {
+            source: 'standalone-sample',
+            people: [
+              { id: 'person-1', code: 'P1', name: 'Person 1', voiceEstimate: 'male', meanPitchHz: 125.5, sessionCount: 2, sessionIds: ['sample-arch-review', 'sample-field-taipei'] },
+              { id: 'person-2', code: 'P2', name: 'Person 2', voiceEstimate: 'female', meanPitchHz: 219.0, sessionCount: 2, sessionIds: ['sample-arch-review', 'sample-field-taipei'] },
+              { id: 'person-3', code: 'P3', name: 'Person 3', voiceEstimate: 'male', meanPitchHz: 141.0, sessionCount: 1, sessionIds: ['sample-arch-review'] }
+            ]
+          };
+        }
+      },
+      {
+        name: 'find_recordings_by_person',
+        description: 'Find all recordings where a specific person participated (by person name, ID, or voice gender) along with first timestamp to seek and unlocked excerpts.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            person: {
+              type: 'string',
+              description: 'Person name, code (e.g. P1, Person 1, Alex), or voice gender'
+            }
+          },
+          required: ['person'],
+          additionalProperties: false
+        },
+        annotations: {
+          title: 'Find Recordings by Person',
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false
+        },
+        async execute({ person }, { signal } = {}) {
+          const viaStudio = await callOpenStudioTab('find_recordings_by_person', { person }, signal);
+          if (viaStudio) return viaStudio;
+          const q = String(person || '').toLowerCase();
+          const matches = FALLBACK_SESSIONS.filter((s) =>
+            (s.speakers || []).some((spk) =>
+              spk.displayName.toLowerCase().includes(q) || spk.voiceEstimate.toLowerCase().includes(q)
+            )
+          ).map((s) => ({
+            sessionId: s.id,
+            sessionTitle: s.title,
+            locked: Boolean(s.isPasskeyProtected)
+          }));
+          return { source: 'standalone-sample', query: person, recordings: matches };
+        }
+      },
+      {
         name: 'get_recording_details',
         description: 'Read full transcript segments, bookmarks, and detected speech/movement spikes for a specific ReVox recording.',
         inputSchema: {

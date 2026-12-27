@@ -15,6 +15,8 @@ public struct RootAdaptiveView: View {
     @State private var localeIdentifier: String = "zh-TW"
     @State private var liveFilter: TimelineActivityFilter = .all
     @State private var showRemoteSheetInSplit: Bool = false
+    @State private var showPeopleSheetInSplit: Bool = false
+    @State private var filterPersonId: String? = nil
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
 
     public init() {}
@@ -31,6 +33,11 @@ public struct RootAdaptiveView: View {
                             .navigationTitle("ReVox")
                             .toolbar {
                                 ToolbarItemGroup(placement: .topBarTrailing) {
+                                    Button {
+                                        showPeopleSheetInSplit = true
+                                    } label: {
+                                        Label("People", systemImage: "person.2.fill")
+                                    }
                                     Button {
                                         showRemoteSheetInSplit = true
                                     } label: {
@@ -54,6 +61,20 @@ public struct RootAdaptiveView: View {
                                 systemImage: "waveform",
                                 description: Text("Choose a session from the sidebar or start a discreet capture.")
                             )
+                        }
+                    }
+                    .sheet(isPresented: $showPeopleSheetInSplit) {
+                        NavigationStack {
+                            PeopleDirectoryView(
+                                store: store,
+                                recorder: recorder,
+                                passkeyManager: passkeyManager
+                            )
+                            .toolbar {
+                                ToolbarItem(placement: .confirmationAction) {
+                                    Button("Done") { showPeopleSheetInSplit = false }
+                                }
+                            }
                         }
                     }
                     .sheet(isPresented: $showRemoteSheetInSplit) {
@@ -87,6 +108,17 @@ public struct RootAdaptiveView: View {
                         }
                         .tabItem {
                             Label("Library", systemImage: "waveform.path.ecg")
+                        }
+
+                        NavigationStack {
+                            PeopleDirectoryView(
+                                store: store,
+                                recorder: recorder,
+                                passkeyManager: passkeyManager
+                            )
+                        }
+                        .tabItem {
+                            Label("People", systemImage: "person.2.fill")
                         }
 
                         NavigationStack {
@@ -312,7 +344,12 @@ public struct RootAdaptiveView: View {
     // MARK: - Sessions Library List
 
     private func libraryListView(isSplitView: Bool) -> some View {
-        List(selection: isSplitView ? $store.selectedSessionId : nil) {
+        let visibleSessions = store.sessions.filter { session in
+            guard let pid = filterPersonId else { return true }
+            return session.speakers.contains(where: { $0.personId == pid })
+        }
+
+        return List(selection: isSplitView ? $store.selectedSessionId : nil) {
             if isSplitView {
                 Section {
                     Button {
@@ -336,8 +373,44 @@ public struct RootAdaptiveView: View {
                 }
             }
 
+            if !store.voicePeople.isEmpty {
+                Section("Filter by Person") {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button {
+                                filterPersonId = nil
+                            } label: {
+                                Text("All (\(store.sessions.count))")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(filterPersonId == nil ? Color.accentColor : Color.secondary.opacity(0.16), in: Capsule())
+                                    .foregroundStyle(filterPersonId == nil ? .white : .primary)
+                            }
+                            .buttonStyle(.plain)
+
+                            ForEach(store.voicePeople) { person in
+                                let active = filterPersonId == person.id
+                                Button {
+                                    filterPersonId = active ? nil : person.id
+                                } label: {
+                                    Text("\(person.name) · \(person.voiceEstimate.shortLabel) (\(person.sessionCount))")
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(active ? Color.accentColor : Color.secondary.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(active ? .white : .primary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+
             Section("Recordings") {
-                ForEach(store.sessions) { session in
+                ForEach(visibleSessions) { session in
                     if isSplitView {
                         sessionRow(session)
                             .tag(session.id)
@@ -351,7 +424,7 @@ public struct RootAdaptiveView: View {
                 }
                 .onDelete { offsets in
                     for idx in offsets {
-                        store.delete(id: store.sessions[idx].id)
+                        store.delete(id: visibleSessions[idx].id)
                     }
                 }
             }
@@ -438,6 +511,14 @@ public struct RootAdaptiveView: View {
 
         server.sessionsProvider = {
             store.sessions
+        }
+
+        server.peopleProvider = {
+            store.voicePeople
+        }
+
+        server.onRenamePerson = { personId, name in
+            store.renamePerson(personId: personId, newName: name)
         }
 
         server.searchProvider = { query in

@@ -152,4 +152,59 @@ final class RecordingModelsTests: XCTestCase {
         XCTAssertEqual(session.participantSummary.neutralCount, 1)
         XCTAssertEqual(session.participantSummary.conciseLabel, "3 位參與者（男 1 · 女 1 · 中性 1）")
     }
+
+    func testCrossRecordingVoicePersonRegistry() {
+        let s1 = RecordingSession(
+            id: "rec-1",
+            title: "Morning Sync",
+            duration: 120,
+            speakers: [
+                SpeakerProfile(id: "A", displayName: "Speaker A", voiceEstimate: .male, averagePitchHz: 122, speakingSeconds: 50, segmentCount: 3),
+                SpeakerProfile(id: "B", displayName: "Speaker B", voiceEstimate: .female, averagePitchHz: 215, speakingSeconds: 40, segmentCount: 2)
+            ],
+            activitySamples: [],
+            transcript: [
+                TranscriptSegment(startTime: 5, endTime: 20, text: "Hi team", speakerId: "A", speakerLabel: "Speaker A", voiceEstimate: .male, pitchHz: 122)
+            ]
+        )
+        let s2 = RecordingSession(
+            id: "rec-2",
+            title: "Afternoon Interview",
+            duration: 90,
+            isPasskeyProtected: true,
+            speakers: [
+                SpeakerProfile(id: "A", displayName: "Speaker A", voiceEstimate: .female, averagePitchHz: 223, speakingSeconds: 45, segmentCount: 2),
+                SpeakerProfile(id: "B", displayName: "Speaker B", voiceEstimate: .male, averagePitchHz: 128, speakingSeconds: 30, segmentCount: 2)
+            ],
+            activitySamples: [],
+            transcript: [
+                TranscriptSegment(startTime: 12, endTime: 30, text: "Follow up", speakerId: "B", speakerLabel: "Speaker B", voiceEstimate: .male, pitchHz: 128)
+            ]
+        )
+
+        let first = VoicePersonRegistry.reconcile(sessions: [s1, s2])
+        XCTAssertEqual(first.people.count, 2)
+        XCTAssertEqual(first.people[0].sessionCount, 2)
+        XCTAssertEqual(first.people[1].sessionCount, 2)
+
+        guard let malePerson = first.people.first(where: { $0.voiceEstimate == .male }) else {
+            XCTFail("Expected merged male person across both recordings")
+            return
+        }
+
+        let matches = VoicePersonRegistry.findRecordings(forPersonId: malePerson.id, in: first.sessions)
+        XCTAssertEqual(matches.count, 2)
+        XCTAssertTrue(matches.contains(where: { $0.sessionId == "rec-1" && $0.firstTimestamp == 5 }))
+        XCTAssertTrue(matches.contains(where: { $0.sessionId == "rec-2" && $0.isPasskeyProtected }))
+
+        // Rename person and verify propagation across sessions
+        var renamedSeed = first.people
+        if let idx = renamedSeed.firstIndex(where: { $0.id == malePerson.id }) {
+            renamedSeed[idx].name = "Alex"
+        }
+        let second = VoicePersonRegistry.reconcile(sessions: first.sessions, existingPeople: renamedSeed)
+        XCTAssertEqual(VoicePersonRegistry.searchPeople(query: "alex", in: second.people).count, 1)
+        XCTAssertEqual(second.sessions[0].transcript[0].speakerLabel, "Alex")
+        XCTAssertEqual(second.sessions[1].transcript[0].speakerLabel, "Alex")
+    }
 }

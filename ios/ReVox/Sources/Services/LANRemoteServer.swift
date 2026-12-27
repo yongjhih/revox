@@ -20,7 +20,9 @@ public final class LANRemoteServer: ObservableObject {
 
     public var snapshotProvider: (() -> RecorderStateSnapshot)?
     public var sessionsProvider: (() -> [RecordingSession])?
+    public var peopleProvider: (() -> [VoicePerson])?
     public var searchProvider: ((String) -> [[String: Any]])?
+    public var onRenamePerson: ((String, String) -> Void)?
     public var onStartRecording: ((String?, String?, Bool?) async -> Void)?
     public var onStopRecording: (() -> RecordingSession?)?
     public var onPauseRecording: (() -> Void)?
@@ -222,6 +224,20 @@ public final class LANRemoteServer: ObservableObject {
                 lastEvent = enabled ? "Enabled Passkey lock for session" : "Updated Passkey lock"
             }
             sendHTTP(connection: connection, status: "200 OK", body: Data("{\"ok\":true,\"sessionId\":\"\(sid)\",\"isPasskeyProtected\":\(enabled)}".utf8))
+
+        case ("GET", "/api/people"):
+            let list = peopleProvider?() ?? []
+            let data = (try? JSONEncoder.revox.encode(list)) ?? Data("[]".utf8)
+            sendHTTP(connection: connection, status: "200 OK", body: data)
+
+        case ("POST", "/api/people/rename"):
+            let pid = (jsonBody["personId"] as? String) ?? ""
+            let name = (jsonBody["name"] as? String) ?? ""
+            if !pid.isEmpty && !name.isEmpty {
+                onRenamePerson?(pid, name)
+                lastEvent = "Renamed \(pid) to \(name)"
+            }
+            sendHTTP(connection: connection, status: "200 OK", body: Data("{\"ok\":true}".utf8))
 
         case ("GET", "/api/search"):
             let q = Self.queryValue(named: "q", from: query) ?? ""

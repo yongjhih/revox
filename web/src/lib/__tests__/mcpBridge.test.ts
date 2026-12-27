@@ -184,6 +184,31 @@ describe("attachReVoxMcpBridge", () => {
         .totalSpeakers
     ).toBe(3)
 
+    // Cross-recording people & person-based recording search tools
+    const peopleRes = await invoke("list_people")
+    expect(peopleRes.ok).toBe(true)
+    expect(
+      (peopleRes.result as { totalPeople: number }).totalPeople
+    ).toBeGreaterThanOrEqual(3)
+
+    const byPersonRes = await invoke("find_recordings_by_person", {
+      person: "Person 1",
+    })
+    expect(byPersonRes.ok).toBe(true)
+    const foundRecs = (
+      byPersonRes.result as {
+        found: boolean
+        recordings: Array<{ sessionId: string; locked: boolean }>
+      }
+    )
+    expect(foundRecs.found).toBe(true)
+    expect(foundRecs.recordings.length).toBeGreaterThanOrEqual(2)
+    expect(
+      foundRecs.recordings.some(
+        (r) => r.sessionId === "sample-field-taipei" && r.locked
+      )
+    ).toBe(true)
+
     client.close()
     cleanup()
   })

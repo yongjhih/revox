@@ -61,7 +61,11 @@ import {
   formatTimecode,
 } from "@/lib/sampleSessions"
 import { cn } from "@/lib/utils"
-import { summarizeParticipants } from "@/lib/voiceDiarizer"
+import {
+  formatVoiceGenderLabel,
+  summarizeParticipants,
+} from "@/lib/voiceDiarizer"
+import { reconcileVoicePeople } from "@/lib/voicePersonRegistry"
 import type {
   ActivityKind,
   ActivitySample,
@@ -70,13 +74,25 @@ import type {
   RecordingSession,
   SpeakerProfile,
   TranscriptSegment,
+  VoicePerson,
 } from "@/types/revox"
 
 export function App() {
-  const [sessions, setSessions] =
-    React.useState<RecordingSession[]>(SAMPLE_SESSIONS)
+  const initialRegistry = React.useMemo(
+    () => reconcileVoicePeople(SAMPLE_SESSIONS),
+    []
+  )
+  const [sessions, setSessions] = React.useState<RecordingSession[]>(
+    () => initialRegistry.sessions
+  )
+  const [voicePeople, setVoicePeople] = React.useState<VoicePerson[]>(
+    () => initialRegistry.people
+  )
+  const [filterPersonId, setFilterPersonId] = React.useState<string | null>(
+    null
+  )
   const [activeSessionId, setActiveSessionId] = React.useState<string>(
-    SAMPLE_SESSIONS[0].id
+    initialRegistry.sessions[0].id
   )
   const [isDarkTheme, setIsDarkTheme] = React.useState(false)
 
@@ -502,6 +518,60 @@ export function App() {
     [activeSession.id]
   )
 
+  const applyReconciledSessions = React.useCallback(
+    (nextSessions: RecordingSession[], peopleSeed?: VoicePerson[]) => {
+      const reconciled = reconcileVoicePeople(
+        nextSessions,
+        peopleSeed ?? voicePeople
+      )
+      setSessions(reconciled.sessions)
+      setVoicePeople(reconciled.people)
+      return reconciled
+    },
+    [voicePeople]
+  )
+
+  const handleRenamePerson = React.useCallback(
+    (personId: string, newName: string) => {
+      const trimmed = newName.trim()
+      if (!trimmed) return
+      const nextPeople = voicePeople.map((p) =>
+        p.id === personId ? { ...p, name: trimmed } : p
+      )
+      applyReconciledSessions(sessions, nextPeople)
+      if (connectionMode === "lan" && lanClientRef.current) {
+        lanClientRef.current
+          .sendCommand("/api/people/rename", { personId, name: trimmed })
+          .catch(() => undefined)
+      }
+    },
+    [applyReconciledSessions, connectionMode, sessions, voicePeople]
+  )
+
+  const handleOpenPersonRecording = React.useCallback(
+    (sessionId: string, firstTimestamp: number) => {
+      const target = sessions.find((s) => s.id === sessionId)
+      if (!target) return
+      setActiveSessionId(sessionId)
+      setSelectedSpeakerId(null)
+      setPasskeyError(null)
+      setIsPlaying(false)
+      if (!isSessionLocked(target)) {
+        setCurrentTime(firstTimestamp)
+      } else {
+        setCurrentTime(0)
+      }
+    },
+    [isSessionLocked, sessions]
+  )
+
+  const filteredRailSessions = React.useMemo(() => {
+    if (!filterPersonId) return sessions
+    return sessions.filter((s) =>
+      (s.speakers ?? []).some((spk) => spk.personId === filterPersonId)
+    )
+  }, [filterPersonId, sessions])
+
   const handleConnectLan = React.useCallback(async () => {
     setConnectionMode("connecting")
     setConnectionError(null)
@@ -518,8 +588,8 @@ export function App() {
       setLiveLevel(status.currentLevel)
       setConnectionMode("lan")
       if (remoteRecordings.length > 0) {
-        setSessions(remoteRecordings)
-        setActiveSessionId(remoteRecordings[0].id)
+        const reconciled = applyReconciledSessions(remoteRecordings)
+        setActiveSessionId(reconciled.sessions[0].id)
       }
       client.connectWebSocket(
         (snapshot) => {
@@ -669,7 +739,7 @@ export function App() {
         setIsRecording(false)
         setIsPaused(false)
         setLivePartialTranscript("")
-        setSessions((prev) => [saved, ...prev])
+        applyReconciledSessions([saved, ...sessions])
         setActiveSessionId(saved.id)
         setCurrentTime(0)
         return {
@@ -689,6 +759,7 @@ export function App() {
   React.useEffect(() => {
     return attachReVoxMcpBridge({
       getSessions: () => sessions,
+      getPeople: () => voicePeople,
       getActiveSessionId: () => activeSessionId,
       getPlaybackTime: () => currentTime,
       isSessionLocked,
@@ -722,6 +793,7 @@ export function App() {
     lanUrl,
     remoteDeviceName,
     sessions,
+    voicePeople,
   ])
 
   const exportMarkdown = React.useMemo(() => {
@@ -832,9 +904,52 @@ export function App() {
         </Button>
       </div>
 
+      {voicePeople.length > 0 ? (
+        <div className="flex flex-col gap-1.5 border-b border-sidebar-border px-3 py-2.5">
+          <div className="flex items-center justify-between text-[11px] text-sidebar-foreground/65">
+            <span className="flex items-center gap-1.5 font-medium">
+              <UsersIcon className="size-3" />
+              Filter by Person
+            </span>
+            {filterPersonId ? (
+              <button
+                type="button"
+                onClick={() => setFilterPersonId(null)}
+                className="underline hover:text-sidebar-foreground"
+              >
+                Clear
+              </button>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {voicePeople.map((person) => {
+              const active = filterPersonId === person.id
+              return (
+                <button
+                  key={person.id}
+                  type="button"
+                  onClick={() =>
+                    setFilterPersonId(active ? null : person.id)
+                  }
+                  className={cn(
+                    "rounded px-2 py-1 text-[11px] font-medium transition-colors",
+                    active
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-sidebar-accent text-sidebar-foreground/85 hover:text-sidebar-foreground"
+                  )}
+                >
+                  {person.name} · {formatVoiceGenderLabel(person.voiceEstimate)}{" "}
+                  ({person.sessionIds.length})
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      ) : null}
+
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex flex-col gap-1 p-2.5">
-          {sessions.map((session) => {
+          {filteredRailSessions.map((session) => {
             const isSelected = session.id === activeSession.id
             const locked = isSessionLocked(session)
             const speechPct = computeActivityRatio(
@@ -892,7 +1007,7 @@ export function App() {
           <CpuIcon className="size-3.5" />
           MCP Page
         </a>
-        <span className="tabular-tc text-[11px]">8 WebMCP tools</span>
+        <span className="tabular-tc text-[11px]">10 WebMCP tools</span>
       </div>
     </div>
   )
@@ -1075,6 +1190,9 @@ export function App() {
                   <RemoteInspector
                     spikes={activeSpikes}
                     bookmarks={activeSession.bookmarks}
+                    people={voicePeople}
+                    sessions={sessions}
+                    filterPersonId={filterPersonId}
                     connectionMode={connectionMode}
                     connectionError={connectionError}
                     deviceName={remoteDeviceName}
@@ -1083,6 +1201,9 @@ export function App() {
                     isStealthActive={isStealthActive}
                     liveLevel={liveLevel}
                     mcpLogs={mcpLogs}
+                    onSelectFilterPerson={setFilterPersonId}
+                    onRenamePerson={handleRenamePerson}
+                    onOpenPersonRecording={handleOpenPersonRecording}
                     onLanUrlChange={setLanUrl}
                     onLanPinChange={setLanPin}
                     onConnectLan={handleConnectLan}
@@ -1216,6 +1337,9 @@ export function App() {
                   <RemoteInspector
                     spikes={activeSpikes}
                     bookmarks={activeSession.bookmarks}
+                    people={voicePeople}
+                    sessions={sessions}
+                    filterPersonId={filterPersonId}
                     connectionMode={connectionMode}
                     connectionError={connectionError}
                     deviceName={remoteDeviceName}
@@ -1224,6 +1348,9 @@ export function App() {
                     isStealthActive={isStealthActive}
                     liveLevel={liveLevel}
                     mcpLogs={mcpLogs}
+                    onSelectFilterPerson={setFilterPersonId}
+                    onRenamePerson={handleRenamePerson}
+                    onOpenPersonRecording={handleOpenPersonRecording}
                     onLanUrlChange={setLanUrl}
                     onLanPinChange={setLanPin}
                     onConnectLan={handleConnectLan}

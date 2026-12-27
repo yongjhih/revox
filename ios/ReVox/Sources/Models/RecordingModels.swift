@@ -38,7 +38,8 @@ public enum VoiceGenderEstimate: String, Codable, CaseIterable, Sendable {
 
 public struct SpeakerProfile: Codable, Identifiable, Hashable, Sendable {
     public let id: String            // "A", "B", "C", ...
-    public var displayName: String   // "Speaker A" (editable)
+    public var personId: String?     // Cross-recording VoicePerson ID ("person-1", ...)
+    public var displayName: String   // "Speaker A" (or cross-recording person name)
     public var voiceEstimate: VoiceGenderEstimate
     public var averagePitchHz: Double
     public var speakingSeconds: Double
@@ -46,6 +47,7 @@ public struct SpeakerProfile: Codable, Identifiable, Hashable, Sendable {
 
     public init(
         id: String,
+        personId: String? = nil,
         displayName: String? = nil,
         voiceEstimate: VoiceGenderEstimate = .neutral,
         averagePitchHz: Double = 0,
@@ -53,6 +55,7 @@ public struct SpeakerProfile: Codable, Identifiable, Hashable, Sendable {
         segmentCount: Int = 0
     ) {
         self.id = id
+        self.personId = personId
         self.displayName = displayName ?? "Speaker \(id)"
         self.voiceEstimate = voiceEstimate
         self.averagePitchHz = averagePitchHz
@@ -96,6 +99,7 @@ public struct TranscriptSegment: Codable, Identifiable, Hashable, Sendable {
     public var text: String
     public var confidence: Double
     public var speakerId: String?
+    public var personId: String?
     public var speakerLabel: String
     public var voiceEstimate: VoiceGenderEstimate?
     public var pitchHz: Double?
@@ -109,6 +113,7 @@ public struct TranscriptSegment: Codable, Identifiable, Hashable, Sendable {
         text: String,
         confidence: Double = 0.94,
         speakerId: String? = nil,
+        personId: String? = nil,
         speakerLabel: String = "Speaker A",
         voiceEstimate: VoiceGenderEstimate? = nil,
         pitchHz: Double? = nil,
@@ -121,6 +126,7 @@ public struct TranscriptSegment: Codable, Identifiable, Hashable, Sendable {
         self.text = text
         self.confidence = confidence
         self.speakerId = speakerId
+        self.personId = personId
         self.speakerLabel = speakerLabel
         self.voiceEstimate = voiceEstimate
         self.pitchHz = pitchHz

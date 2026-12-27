@@ -4,9 +4,11 @@ import UIKit
 @MainActor
 public final class RecordingStore: ObservableObject {
     @Published public private(set) var sessions: [RecordingSession] = []
+    @Published public private(set) var voicePeople: [VoicePerson] = []
     @Published public var selectedSessionId: String?
 
     private let storageURL: URL
+    private let peopleURL: URL
 
     public init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -14,6 +16,7 @@ public final class RecordingStore: ObservableObject {
         let dir = base.appendingPathComponent("ReVox", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.storageURL = dir.appendingPathComponent("sessions.json")
+        self.peopleURL = dir.appendingPathComponent("people.json")
         load()
     }
 
@@ -25,30 +28,61 @@ public final class RecordingStore: ObservableObject {
     }
 
     public func load() {
+        let loadedPeople: [VoicePerson]
+        if let pData = try? Data(contentsOf: peopleURL),
+           let decodedPeople = try? JSONDecoder.revox.decode([VoicePerson].self, from: pData) {
+            loadedPeople = decodedPeople
+        } else {
+            loadedPeople = []
+        }
+
+        let rawSessions: [RecordingSession]
         if let data = try? Data(contentsOf: storageURL),
            let decoded = try? JSONDecoder.revox.decode([RecordingSession].self, from: data),
            !decoded.isEmpty {
-            sessions = decoded
+            rawSessions = decoded
         } else {
-            sessions = Self.makeSampleSessions()
-            persist()
+            rawSessions = Self.makeSampleSessions()
         }
+
+        let reconciled = VoicePersonRegistry.reconcile(sessions: rawSessions, existingPeople: loadedPeople)
+        sessions = reconciled.sessions
+        voicePeople = reconciled.people
+        persist()
+
         if selectedSessionId == nil {
             selectedSessionId = sessions.first?.id
         }
     }
 
     public func add(_ session: RecordingSession) {
-        sessions.insert(session, at: 0)
+        var next = sessions
+        next.insert(session, at: 0)
+        let reconciled = VoicePersonRegistry.reconcile(sessions: next, existingPeople: voicePeople)
+        sessions = reconciled.sessions
+        voicePeople = reconciled.people
         selectedSessionId = session.id
         persist()
     }
 
     public func delete(id: String) {
-        sessions.removeAll { $0.id == id }
+        let remaining = sessions.filter { $0.id != id }
+        let reconciled = VoicePersonRegistry.reconcile(sessions: remaining, existingPeople: voicePeople)
+        sessions = reconciled.sessions
+        voicePeople = reconciled.people
         if selectedSessionId == id {
             selectedSessionId = sessions.first?.id
         }
+        persist()
+    }
+
+    public func renamePerson(personId: String, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let idx = voicePeople.firstIndex(where: { $0.id == personId }) else { return }
+        voicePeople[idx].name = trimmed
+        let reconciled = VoicePersonRegistry.reconcile(sessions: sessions, existingPeople: voicePeople)
+        sessions = reconciled.sessions
+        voicePeople = reconciled.people
         persist()
     }
 
@@ -134,6 +168,9 @@ public final class RecordingStore: ObservableObject {
     private func persist() {
         if let data = try? JSONEncoder.revox.encode(sessions) {
             try? data.write(to: storageURL, options: .atomic)
+        }
+        if let pData = try? JSONEncoder.revox.encode(voicePeople) {
+            try? pData.write(to: peopleURL, options: .atomic)
         }
     }
 

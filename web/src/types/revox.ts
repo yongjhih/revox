@@ -4,11 +4,35 @@ export type VoiceGenderEstimate = "male" | "female" | "neutral"
 
 export interface SpeakerProfile {
   id: string // "A", "B", "C", ...
+  personId?: string | null // Cross-recording VoicePerson ID ("person-1", ...)
   displayName: string
   voiceEstimate: VoiceGenderEstimate
   averagePitchHz: number
   speakingSeconds: number
   segmentCount: number
+}
+
+export interface VoicePerson {
+  id: string
+  code: string
+  name: string
+  voiceEstimate: VoiceGenderEstimate
+  meanPitchHz: number
+  meanBrightness: number
+  sessionIds: string[]
+  totalSpeakingSeconds: number
+  totalSegments: number
+  lastSeenAt: string
+}
+
+export interface PersonRecordingMatch {
+  id: string
+  sessionId: string
+  sessionTitle: string
+  speakerId: string
+  speakingSeconds: number
+  firstTimestamp: number
+  isPasskeyProtected: boolean
 }
 
 export interface ParticipantSummary {
@@ -36,6 +60,7 @@ export interface TranscriptSegment {
   text: string
   confidence: number
   speakerId?: string | null
+  personId?: string | null
   speakerLabel: string
   voiceEstimate?: VoiceGenderEstimate | null
   pitchHz?: number | null
