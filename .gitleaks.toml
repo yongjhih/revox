@@ -1,0 +1,11 @@
+title = "ReVox Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Ignore generated package lock integrity digests and test fixture hashes"
+paths = [
+  '''web/package-lock\.json$''',
+  '''coverage/.*''',
+]

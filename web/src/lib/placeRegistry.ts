@@ -78,22 +78,25 @@ export function clusterPlaces(sessions: RecordingSession[]): PlaceCluster[] {
     const normPlace = loc.placeName.trim().toLowerCase()
     const normLocality = loc.locality.trim().toLowerCase()
 
+    const hasValidCoords =
+      Math.abs(loc.latitude) > 0.0001 || Math.abs(loc.longitude) > 0.0001
     let matchIdx = -1
     for (let i = 0; i < clusters.length; i += 1) {
       const c = clusters[i]
       const cLat = c.latSum / c.count
       const cLon = c.lonSum / c.count
-      const dist = haversineDistanceMeters(
-        cLat,
-        cLon,
-        loc.latitude,
-        loc.longitude
-      )
+      const clusterHasCoords =
+        Math.abs(cLat) > 0.0001 || Math.abs(cLon) > 0.0001
+      const withinRadius =
+        hasValidCoords &&
+        clusterHasCoords &&
+        haversineDistanceMeters(cLat, cLon, loc.latitude, loc.longitude) <=
+          PLACE_CLUSTER_RADIUS_METERS
       const sameName =
         Boolean(normPlace) &&
         c.placeName.trim().toLowerCase() === normPlace &&
         c.locality.trim().toLowerCase() === normLocality
-      if (dist <= PLACE_CLUSTER_RADIUS_METERS || sameName) {
+      if (withinRadius || sameName) {
         matchIdx = i
         break
       }

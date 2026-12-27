@@ -309,6 +309,7 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
     public var audioCaptureMode: AudioCaptureMode
     public var channelCount: Int
     public var location: RecordingLocation?
+    public var sleepReport: SleepBreathingSummary?
     public var youtubeVideoId: String?
     public var youtubeUrl: String?
     public var isPasskeyProtected: Bool
@@ -331,6 +332,7 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
         audioCaptureMode: AudioCaptureMode = .standard,
         channelCount: Int = 1,
         location: RecordingLocation? = nil,
+        sleepReport: SleepBreathingSummary? = nil,
         youtubeVideoId: String? = nil,
         youtubeUrl: String? = nil,
         isPasskeyProtected: Bool = false,
@@ -352,6 +354,7 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
         self.audioCaptureMode = audioCaptureMode
         self.channelCount = max(1, channelCount)
         self.location = location
+        self.sleepReport = sleepReport
         self.youtubeVideoId = youtubeVideoId
         self.youtubeUrl = youtubeUrl
         self.isPasskeyProtected = isPasskeyProtected
@@ -364,7 +367,7 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, createdAt, duration, audioFileName, localeIdentifier, isSample
-        case deviceName, sourceKind, audioCaptureMode, channelCount, location
+        case deviceName, sourceKind, audioCaptureMode, channelCount, location, sleepReport
         case youtubeVideoId, youtubeUrl, isPasskeyProtected, passkeyCredentialId
         case speakers, activitySamples, transcript, bookmarks
     }
@@ -383,6 +386,7 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
         audioCaptureMode = try c.decodeIfPresent(AudioCaptureMode.self, forKey: .audioCaptureMode) ?? .standard
         channelCount = max(1, try c.decodeIfPresent(Int.self, forKey: .channelCount) ?? 1)
         location = try c.decodeIfPresent(RecordingLocation.self, forKey: .location)
+        sleepReport = try c.decodeIfPresent(SleepBreathingSummary.self, forKey: .sleepReport)
         youtubeVideoId = try c.decodeIfPresent(String.self, forKey: .youtubeVideoId)
         youtubeUrl = try c.decodeIfPresent(String.self, forKey: .youtubeUrl)
         isPasskeyProtected = try c.decodeIfPresent(Bool.self, forKey: .isPasskeyProtected) ?? false

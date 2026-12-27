@@ -123,6 +123,37 @@ export interface ActivitySpike {
   speakerId?: string | null
 }
 
+export type SnoreIntensity = "mild" | "moderate" | "loud"
+
+export interface SnoreEvent {
+  id: string
+  startTime: number
+  endTime: number
+  peakDb: number
+  lowBandRatio: number
+  intensity: SnoreIntensity
+}
+
+export type BreathingPauseSeverity = "notice" | "elevated"
+
+export interface BreathingPauseEvent {
+  id: string
+  startTime: number
+  endTime: number
+  durationSeconds: number
+  followedByRecoveryGasp: boolean
+  recoveryPeakDb?: number | null
+  severity: BreathingPauseSeverity
+}
+
+export interface SleepBreathingSummary {
+  snoreEvents: SnoreEvent[]
+  breathingPauses: BreathingPauseEvent[]
+  totalSnoreSeconds: number
+  longestPauseSeconds: number
+  pausesPerHour: number
+}
+
 export interface RecordingSession {
   id: string
   title: string
@@ -137,6 +168,7 @@ export interface RecordingSession {
   audioCaptureMode?: AudioCaptureMode
   channelCount?: number
   location?: RecordingLocation | null
+  sleepReport?: SleepBreathingSummary | null
   youtubeVideoId?: string | null
   youtubeUrl?: string | null
   isPasskeyProtected?: boolean

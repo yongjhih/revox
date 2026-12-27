@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import Foundation
+import os
 import UIKit
 
 @MainActor
@@ -16,10 +17,14 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     @Published public private(set) var liveSamples: [ActivitySample] = []
     @Published public private(set) var liveSegments: [TranscriptSegment] = []
     @Published public private(set) var liveBookmarks: [BookmarkMarker] = []
+    @Published public var sleepMonitorEnabled: Bool = false
+    @Published public private(set) var liveSnoreCount: Int = 0
+    @Published public private(set) var liveBreathingPauseCount: Int = 0
     @Published public private(set) var lastError: String?
 
     // Spatial Audio, Voice Focus & System Microphone Mode (AirPods / iPhone)
-    @Published public var captureMode: AudioCaptureMode = .voiceIsolation
+    // Default to `.standard` so room & external speaker audio (e.g. keynotes) aren't cancelled by VoiceChat AEC.
+    @Published public var captureMode: AudioCaptureMode = .standard
     @Published public private(set) var activeChannelCount: Int = 1
     @Published public private(set) var activeInputRouteName: String = "Built-in Mic"
     @Published public private(set) var systemMicrophoneModeLabel: String = "Standard"
@@ -55,13 +60,15 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     private var playbackStartOffset: Double = 0
     private var audioPlayerFallback: AVAudioPlayer?
 
-    private var latestRmsDb: Double = -60
-    private var latestPeakDb: Double = -60
-    private var latestZeroCrossingRate: Double = 0
-    private var latestPitchHz: Double?
-    private var noiseFloorDb: Double = -52
+    /// Accumulates EVERY CoreAudio tap PCM sample between 200ms analysis windows (zero dropped audio).
+    private let pcmAccumulatorLock = OSAllocatedUnfairLock<(samples: [Float], sampleRate: Double)>(
+        initialState: ([], 48000)
+    )
+    private let activityClassifier = AcousticActivityClassifier()
+    private let sleepAnalyzer = SleepBreathingAnalyzer()
     private var simulatedCaptureMode: Bool = false
     private let diarizer = VoiceDiarizer()
+    private var micModeTimer: Timer?
 
     public let transcriber = SpeechTranscriber()
     public var onTelemetryTick: (() -> Void)?
@@ -91,6 +98,18 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     public func openSystemMicrophoneModePicker() {
         AVCaptureDevice.showSystemUserInterface(.microphoneModes)
         refreshAudioRouteInfo()
+        // Poll briefly while user interacts with the system microphone mode popover so the badge updates live
+        micModeTimer?.invalidate()
+        var ticks = 0
+        micModeTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] timer in
+            Task { @MainActor [weak self] in
+                ticks += 1
+                self?.refreshAudioRouteInfo()
+                if ticks >= 12 {
+                    timer.invalidate()
+                }
+            }
+        }
     }
 
     public func refreshAudioRouteInfo() {
@@ -155,6 +174,16 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
                 self?.refreshAudioRouteInfo()
             }
         }
+
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshAudioRouteInfo()
+            }
+        }
     }
 
     public func audioDirectoryURL() -> URL {
@@ -163,6 +192,56 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         let dir = base.appendingPathComponent("ReVox/audio", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    /// On-demand post-recording Snoring & Breathing-Pause scanner for any saved recording.
+    /// Decodes the real PCM audio file on disk when present, or falls back to analyzing the activity timeline.
+    public func scanSnoringAndBreathingPauses(for session: RecordingSession) async -> SleepBreathingSummary {
+        if let fileName = session.audioFileName {
+            let fileURL = audioDirectoryURL().appendingPathComponent(fileName)
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                let result = await Task.detached(priority: .userInitiated) { () -> SleepBreathingSummary? in
+                    guard let audioFile = try? AVAudioFile(forReading: fileURL) else { return nil }
+                    let format = audioFile.processingFormat
+                    let maxFrames = AVAudioFramePosition(format.sampleRate * 3600 * 4) // up to 4 hours
+                    let totalFrames = min(audioFile.length, maxFrames)
+                    guard totalFrames > 0 else { return nil }
+
+                    let analyzer = SleepBreathingAnalyzer()
+                    let chunkFrames = AVAudioFrameCount(max(1024, Int(format.sampleRate * 0.2)))
+                    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunkFrames) else { return nil }
+
+                    var processed: AVAudioFramePosition = 0
+                    while processed < totalFrames {
+                        let toRead = AVAudioFrameCount(min(AVAudioFramePosition(chunkFrames), totalFrames - processed))
+                        buffer.frameLength = 0
+                        do {
+                            try audioFile.read(into: buffer, frameCount: toRead)
+                        } catch {
+                            break
+                        }
+                        let n = Int(buffer.frameLength)
+                        guard n > 0, let ch0 = buffer.floatChannelData?[0] else { break }
+                        var mono = [Float](repeating: 0, count: n)
+                        for i in 0..<n { mono[i] = ch0[i] }
+                        analyzer.observe(
+                            samples: mono,
+                            sampleRate: format.sampleRate,
+                            timestamp: Double(processed) / format.sampleRate
+                        )
+                        processed += AVAudioFramePosition(n)
+                    }
+                    return analyzer.buildSummary(totalDuration: Double(totalFrames) / format.sampleRate)
+                }.value
+                if let result {
+                    return result
+                }
+            }
+        }
+        return SleepBreathingAnalyzer.analyzeActivityTimeline(
+            samples: session.activitySamples,
+            duration: session.duration
+        )
     }
 
     public func startRecording(
@@ -192,9 +271,12 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         liveBookmarks = []
         liveSpeakers = []
         currentSpeakerId = nil
-        latestPitchHz = nil
+        liveSnoreCount = 0
+        liveBreathingPauseCount = 0
         diarizer.reset()
-        noiseFloorDb = -52
+        activityClassifier.reset()
+        sleepAnalyzer.reset()
+        pcmAccumulatorLock.withLock { $0.samples.removeAll(keepingCapacity: true) }
         recordingStartDate = Date()
 
         do {
@@ -281,6 +363,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
 
         let finalDuration = max(1.0, elapsed)
         let detectedSpeakers = diarizer.currentSpeakers()
+        let sleepSummary = sleepAnalyzer.buildSummary(totalDuration: finalDuration)
         let session = RecordingSession(
             title: activeSessionTitle,
             createdAt: recordingStartDate ?? Date(),
@@ -293,6 +376,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
             audioCaptureMode: captureMode,
             channelCount: activeChannelCount,
             location: activeLocation,
+            sleepReport: (sleepMonitorEnabled || sleepSummary.hasFindings) ? sleepSummary : nil,
             isPasskeyProtected: activeLockWithPasskey,
             speakers: detectedSpeakers,
             activitySamples: liveSamples.isEmpty ? [ActivitySample(id: 0, time: 0, rmsDb: -55, peakDb: -50, level: 0.08, kind: .quiet)] : liveSamples,
@@ -436,9 +520,20 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
             engine.connect(player, to: eq, format: format)
             engine.connect(eq, to: timePitch, format: format)
 
-            // Mono files route smoothly into AVAudioEnvironmentNode for true HRTF 3D Spatial Audio
+            // Route both mono AND stereo/spatial recordings through AVAudioEnvironmentNode
+            // so Spatial 3D playback works on every recording.
+            let monoSpatialFormat = AVAudioFormat(
+                standardFormatWithSampleRate: format.sampleRate,
+                channels: 1
+            )
             if format.channelCount == 1 {
                 engine.connect(timePitch, to: environment, format: format)
+                engine.connect(environment, to: engine.mainMixerNode, format: nil)
+            } else if let monoFmt = monoSpatialFormat {
+                let downmixer = AVAudioMixerNode()
+                engine.attach(downmixer)
+                engine.connect(timePitch, to: downmixer, format: format)
+                engine.connect(downmixer, to: environment, format: monoFmt)
                 engine.connect(environment, to: engine.mainMixerNode, format: nil)
             } else {
                 engine.connect(timePitch, to: engine.mainMixerNode, format: format)
@@ -734,14 +829,35 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let self else { return }
             try? file.write(from: buffer)
+            // Feed Apple Speech synchronously on the tap thread before CoreAudio reuses the buffer
             self.transcriber.append(buffer: buffer)
-            let metrics = Self.analyzeBuffer(buffer)
-            Task { @MainActor [weak self] in
-                guard let self, !self.isPaused else { return }
-                self.latestRmsDb = metrics.rmsDb
-                self.latestPeakDb = metrics.peakDb
-                self.latestZeroCrossingRate = metrics.zcr
-                self.latestPitchHz = metrics.pitchHz
+
+            // Accumulate mono-mixed PCM samples across the full 200ms window (zero dropped audio)
+            let frameLength = Int(buffer.frameLength)
+            if frameLength > 0, let chData = buffer.floatChannelData {
+                let chCount = Int(buffer.format.channelCount)
+                var mono = [Float](repeating: 0, count: frameLength)
+                if chCount == 1 {
+                    let ch0 = chData[0]
+                    for i in 0..<frameLength { mono[i] = ch0[i] }
+                } else {
+                    let inv = 1.0 / Float(chCount)
+                    for i in 0..<frameLength {
+                        var sum: Float = 0
+                        for c in 0..<chCount { sum += chData[c][i] }
+                        mono[i] = sum * inv
+                    }
+                }
+                let sr = buffer.format.sampleRate
+                self.pcmAccumulatorLock.withLock { state in
+                    state.sampleRate = sr
+                    state.samples.append(contentsOf: mono)
+                    // Cap backlog to 0.6s in case of brief UI stall
+                    let maxCap = Int(sr * 0.6)
+                    if state.samples.count > maxCap {
+                        state.samples.removeFirst(state.samples.count - maxCap)
+                    }
+                }
             }
         }
 
@@ -756,115 +872,90 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
                 guard let self, self.isRecording, !self.isPaused else { return }
                 self.elapsed += 0.2
 
-                let rmsDb: Double
-                let peakDb: Double
-                let zcr: Double
-                let pitchHz: Double?
-
+                let decision: AcousticActivityClassifier.FrameDecision
                 if self.simulatedCaptureMode {
                     let phase = self.elapsed
                     let speechWave = sin(phase * 1.4) > 0.25
                     let motionWave = !speechWave && sin(phase * 0.7) > 0.72
                     if speechWave {
-                        rmsDb = -20 + sin(phase * 7.3) * 6
-                        peakDb = rmsDb + 5
-                        zcr = 0.08
-                        pitchHz = (Int(phase / 6.0) % 2 == 0) ? 122.0 : 218.0
+                        let rmsDb = -20 + sin(phase * 7.3) * 6
+                        decision = .init(
+                            rmsDb: rmsDb, peakDb: rmsDb + 5,
+                            level: min(1.0, max(0.05, (rmsDb + 60) / 52)),
+                            zcr: 0.08, voiceBandRatio: 0.78, voicing: 0.72,
+                            pitchHz: (Int(phase / 6.0) % 2 == 0) ? 122.0 : 218.0,
+                            kind: .speech
+                        )
                     } else if motionWave {
-                        rmsDb = -33 + cos(phase * 5.1) * 4
-                        peakDb = rmsDb + 7
-                        zcr = 0.03
-                        pitchHz = nil
+                        let rmsDb = -33 + cos(phase * 5.1) * 4
+                        decision = .init(
+                            rmsDb: rmsDb, peakDb: rmsDb + 12,
+                            level: min(1.0, max(0.05, (rmsDb + 60) / 52)),
+                            zcr: 0.03, voiceBandRatio: 0.22, voicing: 0.14,
+                            pitchHz: nil,
+                            kind: .ambientMotion
+                        )
                     } else {
-                        rmsDb = -54 + sin(phase * 2.1) * 2
-                        peakDb = rmsDb + 2
-                        zcr = 0.01
-                        pitchHz = nil
+                        let rmsDb = -54 + sin(phase * 2.1) * 2
+                        decision = .init(
+                            rmsDb: rmsDb, peakDb: rmsDb + 2,
+                            level: 0.08,
+                            zcr: 0.01, voiceBandRatio: 0.1, voicing: 0.05,
+                            pitchHz: nil,
+                            kind: .quiet
+                        )
                     }
                 } else {
-                    rmsDb = self.latestRmsDb
-                    peakDb = self.latestPeakDb
-                    zcr = self.latestZeroCrossingRate
-                    pitchHz = self.latestPitchHz
-                }
-
-                if rmsDb < self.noiseFloorDb + 4 {
-                    self.noiseFloorDb = self.noiseFloorDb * 0.94 + rmsDb * 0.06
-                }
-
-                let snr = rmsDb - self.noiseFloorDb
-                let normalized = min(max((rmsDb + 60.0) / 54.0, 0.04), 1.0)
-                let kind: ActivityKind
-                if snr > 13.0 && zcr >= 0.01 && zcr <= 0.35 {
-                    kind = .speech
-                } else if snr > 7.5 || (peakDb - rmsDb > 11.0 && snr > 5.0) {
-                    kind = .ambientMotion
-                } else {
-                    kind = .quiet
+                    let drained: (samples: [Float], sampleRate: Double) = self.pcmAccumulatorLock.withLock { state in
+                        let out = (state.samples, state.sampleRate)
+                        state.samples.removeAll(keepingCapacity: true)
+                        return out
+                    }
+                    decision = self.activityClassifier.classify(
+                        samples: drained.samples,
+                        sampleRate: drained.sampleRate
+                    )
+                    if !drained.samples.isEmpty {
+                        self.sleepAnalyzer.observe(
+                            samples: drained.samples,
+                            sampleRate: drained.sampleRate,
+                            timestamp: max(0, self.elapsed - 0.2)
+                        )
+                        if self.liveSamples.count % 10 == 0 {
+                            let interim = self.sleepAnalyzer.buildSummary(totalDuration: self.elapsed)
+                            self.liveSnoreCount = interim.snoreCount
+                            self.liveBreathingPauseCount = interim.pauseCount
+                        }
+                    }
                 }
 
                 var detectedSpeakerId: String? = nil
-                if kind == .speech, let f0 = pitchHz {
+                if decision.kind == .speech, let f0 = decision.pitchHz {
                     let profile = self.diarizer.observe(
-                        VoiceDiarizer.AcousticObservation(pitchHz: f0, brightness: zcr, duration: 0.2)
+                        VoiceDiarizer.AcousticObservation(pitchHz: f0, brightness: decision.zcr, duration: 0.2)
                     )
                     detectedSpeakerId = profile.id
                     self.currentSpeakerId = profile.id
                     self.liveSpeakers = self.diarizer.currentSpeakers()
                 }
 
-                self.currentDb = rmsDb
-                self.currentLevel = normalized
-                self.currentActivity = kind
+                self.currentDb = decision.rmsDb
+                self.currentLevel = decision.level
+                self.currentActivity = decision.kind
 
                 let sample = ActivitySample(
                     id: self.liveSamples.count,
                     time: self.elapsed,
-                    rmsDb: rmsDb,
-                    peakDb: peakDb,
-                    level: normalized,
-                    kind: kind,
+                    rmsDb: decision.rmsDb,
+                    peakDb: decision.peakDb,
+                    level: decision.level,
+                    kind: decision.kind,
                     speakerId: detectedSpeakerId
                 )
                 self.liveSamples.append(sample)
                 self.onTelemetryTick?()
             }
         }
-    }
-
-    nonisolated private static func analyzeBuffer(_ buffer: AVAudioPCMBuffer) -> (rmsDb: Double, peakDb: Double, zcr: Double, pitchHz: Double?) {
-        guard let channelData = buffer.floatChannelData?[0] else {
-            return (-60, -60, 0, nil)
-        }
-        let frameLength = Int(buffer.frameLength)
-        guard frameLength > 0 else { return (-60, -60, 0, nil) }
-
-        var sumSquares: Double = 0
-        var peak: Float = 0
-        var zeroCrossings = 0
-        var prev = channelData[0]
-        var samples = [Float](repeating: 0, count: frameLength)
-
-        for i in 0..<frameLength {
-            let sample = channelData[i]
-            samples[i] = sample
-            let absVal = abs(sample)
-            if absVal > peak { peak = absVal }
-            sumSquares += Double(sample * sample)
-            if (sample >= 0 && prev < 0) || (sample < 0 && prev >= 0) {
-                zeroCrossings += 1
-            }
-            prev = sample
-        }
-
-        let rms = sqrt(sumSquares / Double(frameLength))
-        let rmsDb = max(-60.0, 20.0 * log10(max(rms, 1e-6)))
-        let peakDb = max(-60.0, 20.0 * log10(max(Double(peak), 1e-6)))
-        let zcr = Double(zeroCrossings) / Double(frameLength)
-        let pitchHz: Double? = rmsDb > -42.0
-            ? VoiceDiarizer.estimatePitchHz(samples: samples, sampleRate: buffer.format.sampleRate)
-            : nil
-        return (rmsDb, peakDb, zcr, pitchHz)
     }
 
     private static func defaultTitle() -> String {

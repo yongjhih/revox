@@ -7,14 +7,37 @@ public struct SessionDetailView: View {
     @ObservedObject var store: RecordingStore
     @ObservedObject var passkeyManager: PasskeyAccessManager
 
+    @AppStorage("revox.uiLanguage") private var uiLanguageRaw: String = AppUILanguage.auto.rawValue
     @State private var searchQuery: String = ""
+
+    private var uiLanguage: AppUILanguage {
+        AppUILanguage(rawValue: uiLanguageRaw) ?? .auto
+    }
+
+    private func L(_ key: String) -> String {
+        ReVoxL10n.text(key, language: uiLanguage)
+    }
     @State private var filter: TimelineActivityFilter = .all
     @State private var selectedSpeakerId: String? = nil
     @State private var showExportSheet: Bool = false
     @State private var showEditPlaceAlert: Bool = false
     @State private var draftPlaceName: String = ""
+    @State private var isRetranscribing: Bool = false
+    @State private var retranscribeMessage: String? = nil
+    @State private var isScanningSleep: Bool = false
+    @State private var hasScannedSleep: Bool = false
+    @State private var showCCSubtitles: Bool = true
     @State private var ytSeekTrigger: Int = 0
     @State private var showYouTubeVideo: Bool = true
+
+    private var activeCaptionIndex: Int? {
+        if let exact = session.transcript.firstIndex(where: {
+            activePlaybackTime >= $0.startTime && activePlaybackTime <= $0.endTime + 0.35
+        }) {
+            return exact
+        }
+        return session.transcript.lastIndex(where: { $0.startTime <= activePlaybackTime })
+    }
 
     private let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
 
@@ -227,14 +250,16 @@ public struct SessionDetailView: View {
                     // Recording Location Card (Google Photos-style venue pin)
                     HStack(spacing: 10) {
                         Image(systemName: "mappin.and.ellipse")
-                            .foregroundStyle(Color(red: 0.84, green: 0.23, blue: 0.18))
+                            .foregroundStyle(.tint)
                         if let loc = session.location {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(loc.shortDisplayName)
                                     .font(.caption.weight(.semibold))
-                                Text(String(format: "%.4f, %.4f", loc.latitude, loc.longitude))
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                if abs(loc.latitude) > 0.0001 || abs(loc.longitude) > 0.0001 {
+                                    Text(String(format: "%.4f, %.4f", loc.latitude, loc.longitude))
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                             Spacer()
                             Button("Edit") {
@@ -268,8 +293,8 @@ public struct SessionDetailView: View {
                         store.updateLocation(
                             sessionId: session.id,
                             location: RecordingLocation(
-                                latitude: base?.latitude ?? 25.0339,
-                                longitude: base?.longitude ?? 121.5645,
+                                latitude: base?.latitude ?? 0,
+                                longitude: base?.longitude ?? 0,
                                 placeName: trimmed,
                                 locality: base?.locality ?? "Custom Place",
                                 administrativeArea: base?.administrativeArea,
@@ -278,7 +303,7 @@ public struct SessionDetailView: View {
                         )
                     }
                 } message: {
-                    Text("Label where this recording was captured so it groups neatly in the Places map.")
+                    Text("Label where this recording was captured so it groups neatly in Places.")
                 }
 
                 // Inline synchronized YouTube test input player when session originates from a YouTube URL
@@ -304,6 +329,122 @@ public struct SessionDetailView: View {
                             )
                             .frame(height: 205)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                    }
+                }
+
+                // Synchronized CC Subtitle Stage (like YouTube / Apple TV live captions; transcript list below stays clickable)
+                if !session.transcript.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Label(L("cc.label"), systemImage: "captions.bubble.fill")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Button {
+                                showCCSubtitles.toggle()
+                            } label: {
+                                Text(showCCSubtitles ? "CC ON" : "CC OFF")
+                                    .font(.caption.weight(.bold).monospacedDigit())
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(showCCSubtitles ? Color.accentColor : Color.secondary.opacity(0.18), in: Capsule())
+                                    .foregroundStyle(showCCSubtitles ? .white : .primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if showCCSubtitles {
+                            let activeIdx = activeCaptionIndex
+                            let activeSeg = activeIdx.map { session.transcript[$0] }
+                            let nextSeg = activeIdx.flatMap { ($0 + 1) < session.transcript.count ? session.transcript[$0 + 1] : nil }
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    if let seg = activeSeg {
+                                        if let spkId = seg.speakerId {
+                                            Text(spkId)
+                                                .font(.caption2.weight(.bold))
+                                                .foregroundStyle(.white)
+                                                .frame(width: 20, height: 20)
+                                                .background(speakerColor(for: spkId), in: Circle())
+                                        }
+                                        Text(seg.speakerLabel)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(Color.white.opacity(0.85))
+                                        if let est = seg.voiceEstimate {
+                                            Text(est.shortLabel)
+                                                .font(.caption2)
+                                                .foregroundStyle(Color.white.opacity(0.62))
+                                        }
+                                        Spacer()
+                                        Text(TimecodeFormatter.format(seg.startTime, showTenths: true))
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(Color.white.opacity(0.65))
+                                    } else {
+                                        Text("CC")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(Color.white.opacity(0.7))
+                                        Spacer()
+                                        Text(TimecodeFormatter.format(activePlaybackTime, showTenths: true))
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(Color.white.opacity(0.65))
+                                    }
+                                }
+
+                                Text(activeSeg?.text ?? L("cc.waiting"))
+                                    .font(.title3.weight(.medium))
+                                    .foregroundStyle(.white)
+                                    .lineSpacing(4)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .animation(.easeInOut(duration: 0.16), value: activeSeg?.id)
+
+                                if let next = nextSeg {
+                                    HStack(spacing: 6) {
+                                        Text("Next:")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(Color.white.opacity(0.48))
+                                        Text(next.text)
+                                            .font(.caption)
+                                            .foregroundStyle(Color.white.opacity(0.60))
+                                            .lineLimit(1)
+                                    }
+                                }
+
+                                HStack(spacing: 12) {
+                                    Button {
+                                        let targetIdx = max(0, (activeIdx ?? 0) - 1)
+                                        if targetIdx < session.transcript.count {
+                                            recorder.seek(to: session.transcript[targetIdx].startTime, in: session)
+                                            ytSeekTrigger += 1
+                                        }
+                                    } label: {
+                                        Label("Prev", systemImage: "chevron.left")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(Color.white.opacity(0.88))
+                                            .frame(minHeight: 36)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Spacer()
+
+                                    Button {
+                                        let targetIdx = min(session.transcript.count - 1, (activeIdx ?? -1) + 1)
+                                        if targetIdx >= 0 && targetIdx < session.transcript.count {
+                                            recorder.seek(to: session.transcript[targetIdx].startTime, in: session)
+                                            ytSeekTrigger += 1
+                                        }
+                                    } label: {
+                                        Label("Next", systemImage: "chevron.right")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(Color.white.opacity(0.88))
+                                            .frame(minHeight: 36)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(14)
+                            .background(Color(red: 0.08, green: 0.09, blue: 0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                     }
                 }
@@ -353,7 +494,7 @@ public struct SessionDetailView: View {
                 // Real-time Playback Enhancement (Voice Focus / Noise Reduction / Spatial 3D HRTF)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Label("Playback DSP & Spatial", systemImage: "slider.horizontal.3")
+                        Label(L("detail.playback_dsp"), systemImage: "slider.horizontal.3")
                             .font(.subheadline.weight(.semibold))
                         Spacer()
                         Text(recorder.playbackEnhancement.title)
@@ -370,6 +511,125 @@ public struct SessionDetailView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                }
+                .padding(12)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                // On-Demand Post-Recording Snoring & Breathing-Pause (Possible Apnea Indicator) Scanner
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Label(L("sleep.title"), systemImage: "bed.double.fill")
+                            .font(.headline)
+                        Spacer()
+                        Button {
+                            runOnDemandSleepScan()
+                        } label: {
+                            if isScanningSleep {
+                                HStack(spacing: 6) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text(L("sleep.scanning"))
+                                }
+                                .font(.caption.weight(.semibold))
+                            } else {
+                                Label(
+                                    session.sleepReport == nil ? L("sleep.scan") : L("sleep.rescan"),
+                                    systemImage: "waveform.path.ecg"
+                                )
+                                .font(.caption.weight(.semibold))
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isScanningSleep)
+                    }
+
+                    if let sleep = session.sleepReport {
+                        if sleep.hasFindings {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L("sleep.snores"))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text("\(sleep.snoreCount) (\(Int(sleep.totalSnoreSeconds))s)")
+                                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                                }
+                                Divider().frame(height: 28)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L("sleep.pauses"))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text(sleep.pauseCount > 0 ? "\(sleep.pauseCount) (max \(Int(sleep.longestPauseSeconds))s)" : "0")
+                                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(sleep.pauseCount > 0 ? Color.accentColor : Color.primary)
+                                }
+                            }
+
+                            if !sleep.breathingPauses.isEmpty {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ForEach(sleep.breathingPauses) { pause in
+                                        Button {
+                                            recorder.seek(to: max(0, pause.startTime - 2.0), in: session)
+                                        } label: {
+                                            HStack {
+                                                Image(systemName: pause.followedByRecoveryGasp ? "exclamationmark.triangle.fill" : "pause.circle.fill")
+                                                    .foregroundStyle(.tint)
+                                                VStack(alignment: .leading, spacing: 1) {
+                                                    Text("\(pause.severity.label) · \(Int(pause.durationSeconds))s")
+                                                        .font(.caption.weight(.semibold))
+                                                    Text("\(TimecodeFormatter.format(pause.startTime)) – \(TimecodeFormatter.format(pause.endTime))")
+                                                        .font(.caption2.monospacedDigit())
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                                Spacer()
+                                                Image(systemName: "play.circle")
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            .padding(9)
+                                            .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+
+                            if !sleep.snoreEvents.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(sleep.snoreEvents.prefix(20)) { snore in
+                                            Button {
+                                                recorder.seek(to: snore.startTime, in: session)
+                                            } label: {
+                                                HStack(spacing: 5) {
+                                                    Text("Snore \(snore.intensity.label)")
+                                                    Text(TimecodeFormatter.format(snore.startTime))
+                                                        .monospacedDigit()
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                                .font(.caption.weight(.medium))
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 6)
+                                                .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(L("sleep.none"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Text(L("sleep.disclaimer"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(hasScannedSleep ? L("sleep.none") : L("sleep.prompt"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .padding(12)
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -472,11 +732,34 @@ public struct SessionDetailView: View {
                 // Synchronized Transcript Ledger
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Text("Transcript")
+                        Text(L("detail.transcript"))
                             .font(.headline)
                         Spacer()
+                        if session.audioFileName != nil {
+                            Menu {
+                                Button("Auto (UI Priority · \(uiLanguage.inferredSpeechLocale().rawValue))") {
+                                    retranscribe(locale: uiLanguage.inferredSpeechLocale().rawValue)
+                                }
+                                Divider()
+                                Button("English (en-US)") { retranscribe(locale: "en-US") }
+                                Button("繁體中文 (zh-TW)") { retranscribe(locale: "zh-TW") }
+                                Button("简体中文 (zh-CN)") { retranscribe(locale: "zh-CN") }
+                                Button("日本語 (ja-JP)") { retranscribe(locale: "ja-JP") }
+                                Button("한국어 (ko-KR)") { retranscribe(locale: "ko-KR") }
+                            } label: {
+                                Label(isRetranscribing ? "Transcribing..." : L("detail.retranscribe"), systemImage: "waveform.and.magnifyingglass")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .disabled(isRetranscribing)
+                        }
                         Text("\(filteredSegments.count) lines")
                             .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if let msg = retranscribeMessage {
+                        Text(msg)
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                     }
 
@@ -500,6 +783,43 @@ public struct SessionDetailView: View {
             .padding()
         }
         .searchable(text: $searchQuery, prompt: "Search transcript or speaker")
+    }
+
+    private func runOnDemandSleepScan() {
+        isScanningSleep = true
+        Task {
+            let report = await recorder.scanSnoringAndBreathingPauses(for: session)
+            store.updateSleepReport(sessionId: session.id, report: report)
+            hasScannedSleep = true
+            isScanningSleep = false
+        }
+    }
+
+    private func retranscribe(locale: String) {
+        guard let fileName = session.audioFileName else { return }
+        let fileURL = recorder.audioDirectoryURL().appendingPathComponent(fileName)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            retranscribeMessage = "Audio file not found on device."
+            return
+        }
+        isRetranscribing = true
+        retranscribeMessage = "Running full-file Apple Speech recognition (\(locale))..."
+        Task {
+            _ = await recorder.transcriber.requestAuthorization()
+            let segments = await SpeechTranscriber.transcribeFile(
+                url: fileURL,
+                localeIdentifier: locale,
+                activitySamples: session.activitySamples,
+                speakers: session.speakers
+            )
+            isRetranscribing = false
+            if segments.isEmpty {
+                retranscribeMessage = "No speech recognized for \(locale). Try switching language."
+            } else {
+                store.replaceTranscript(sessionId: session.id, segments: segments, localeIdentifier: locale)
+                retranscribeMessage = "Updated \(segments.count) transcript segments (\(locale))."
+            }
+        }
     }
 
     private func speakerColor(for id: String) -> Color {

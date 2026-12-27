@@ -1,0 +1,340 @@
+import Foundation
+
+/// Supported UI languages for ReVox (iOS + Web), plus `auto` system detection.
+public enum AppUILanguage: String, Codable, CaseIterable, Identifiable, Sendable {
+    case auto = "auto"
+    case en = "en"
+    case zhTW = "zh-TW"
+    case zhCN = "zh-CN"
+    case ja = "ja"
+    case ko = "ko"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .auto: return "Auto"
+        case .en: return "English"
+        case .zhTW: return "繁體中文"
+        case .zhCN: return "简体中文"
+        case .ja: return "日本語"
+        case .ko: return "한국어"
+        }
+    }
+
+    public var shortCode: String {
+        switch self {
+        case .auto: return "AUTO"
+        case .en: return "EN"
+        case .zhTW: return "繁中"
+        case .zhCN: return "简中"
+        case .ja: return "日本語"
+        case .ko: return "한국어"
+        }
+    }
+
+    /// Resolves `auto` from system preferred languages (e.g. `Locale.preferredLanguages`).
+    public func resolved(preferredLanguages: [String] = Locale.preferredLanguages) -> AppUILanguage {
+        guard self == .auto else { return self }
+        for raw in preferredLanguages {
+            let lower = raw.lowercased()
+            if lower.hasPrefix("zh-hant") || lower.hasPrefix("zh-tw") || lower.hasPrefix("zh-hk") || lower.hasPrefix("zh-mo") {
+                return .zhTW
+            }
+            if lower.hasPrefix("zh-hans") || lower.hasPrefix("zh-cn") || lower.hasPrefix("zh-sg") || lower == "zh" {
+                return .zhCN
+            }
+            if lower.hasPrefix("ja") { return .ja }
+            if lower.hasPrefix("ko") { return .ko }
+            if lower.hasPrefix("en") { return .en }
+        }
+        return .en
+    }
+
+    /// Infers the highest-priority speech recognition locale from the active UI language.
+    public func inferredSpeechLocale(preferredLanguages: [String] = Locale.preferredLanguages) -> SpeechLocaleChoice {
+        switch resolved(preferredLanguages: preferredLanguages) {
+        case .zhTW: return .zhTW
+        case .zhCN: return .zhCN
+        case .ja: return .jaJP
+        case .ko: return .koKR
+        case .en, .auto: return .enUS
+        }
+    }
+}
+
+/// Supported speech recognition locales (`auto` infers priority language from the active App UI language).
+public enum SpeechLocaleChoice: String, Codable, CaseIterable, Identifiable, Sendable {
+    case auto = "auto"
+    case enUS = "en-US"
+    case zhTW = "zh-TW"
+    case zhCN = "zh-CN"
+    case jaJP = "ja-JP"
+    case koKR = "ko-KR"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .auto: return "Auto (UI Priority)"
+        case .enUS: return "English (en-US)"
+        case .zhTW: return "繁體中文 (zh-TW)"
+        case .zhCN: return "简体中文 (zh-CN)"
+        case .jaJP: return "日本語 (ja-JP)"
+        case .koKR: return "한국어 (ko-KR)"
+        }
+    }
+
+    public var shortCode: String {
+        switch self {
+        case .auto: return "Auto"
+        case .enUS: return "EN"
+        case .zhTW: return "繁中"
+        case .zhCN: return "简中"
+        case .jaJP: return "JP"
+        case .koKR: return "KR"
+        }
+    }
+
+    /// Resolves to a concrete BCP-47 speech locale identifier, using the active UI language when set to `auto`.
+    public func resolvedLocaleIdentifier(
+        uiLanguage: AppUILanguage,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        if self == .auto {
+            return uiLanguage.inferredSpeechLocale(preferredLanguages: preferredLanguages).rawValue
+        }
+        return rawValue
+    }
+
+    /// Ordered candidate speech locales starting with the UI-inferred priority language, followed by English & CJK fallbacks.
+    public static func prioritizedLocales(
+        uiLanguage: AppUILanguage,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> [String] {
+        let primary = uiLanguage.inferredSpeechLocale(preferredLanguages: preferredLanguages).rawValue
+        let all = ["en-US", "zh-TW", "zh-CN", "ja-JP", "ko-KR"]
+        return [primary] + all.filter { $0 != primary }
+    }
+}
+
+/// Lightweight 5-language UI string catalog (`en`, `zh-TW`, `zh-CN`, `ja`, `ko`) with live switching.
+public enum ReVoxL10n {
+    public static func text(_ key: String, language: AppUILanguage, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let lang = language.resolved(preferredLanguages: preferredLanguages)
+        return table[lang]?[key] ?? table[.en]?[key] ?? key
+    }
+
+    private static let table: [AppUILanguage: [String: String]] = [
+        .en: [
+            "tab.record": "Record",
+            "tab.library": "Library",
+            "tab.people": "People",
+            "tab.places": "Places",
+            "tab.remote": "Remote",
+            "record.ready": "Ready for Discreet Capture",
+            "record.active": "Recording · Background Audio Active",
+            "record.paused": "Paused · Background Ready",
+            "record.start": "Start Recording",
+            "record.stop": "Stop & Save Recording",
+            "record.pause": "Pause",
+            "record.resume": "Resume",
+            "record.bookmark": "Bookmark",
+            "record.stealth.enter": "Enter Dark-Screen Stealth",
+            "record.stealth.start": "Record in Dark-Screen Stealth",
+            "record.call": "Phone Call Import / Speakerphone Mode",
+            "record.audio_mode": "Audio Mode",
+            "record.speech_lang": "Speech Language",
+            "record.ui_lang": "App Language",
+            "record.tag_location": "Tag Recording Location",
+            "record.sleep_monitor": "Snore & Breathing Pause Monitor",
+            "record.live_transcript": "Live Transcript",
+            "sleep.title": "Snoring & Breathing Pause Insights",
+            "sleep.scan": "Scan Snoring & Pauses",
+            "sleep.rescan": "Re-Scan",
+            "sleep.scanning": "Scanning audio...",
+            "sleep.prompt": "Run an on-demand acoustic scan on this recording to find snoring bursts and ≥10s breathing pauses.",
+            "sleep.snores": "Snore Episodes",
+            "sleep.pauses": "Breathing Pauses (≥10s)",
+            "sleep.none": "No snoring or prolonged breathing pauses detected.",
+            "sleep.disclaimer": "Wellness acoustic indicator only — not a medical diagnosis. Consult a physician for sleep apnea evaluation.",
+            "cc.label": "CC Subtitles",
+            "cc.waiting": "Press Play or tap any line below to display synchronized CC captions.",
+            "detail.playback_dsp": "Playback DSP & Spatial",
+            "detail.retranscribe": "Re-Transcribe",
+            "detail.transcript": "Transcript",
+            "detail.peaks": "Detected Activity Peaks",
+            "filter.people": "Filter by Person",
+            "filter.places": "Filter by Place",
+            "filter.all": "All"
+        ],
+        .zhTW: [
+            "tab.record": "錄音",
+            "tab.library": "錄音庫",
+            "tab.people": "人物",
+            "tab.places": "地點",
+            "tab.remote": "遠端",
+            "record.ready": "低調背景錄音就緒",
+            "record.active": "錄音中 · 背景音訊已啟用",
+            "record.paused": "已暫停 · 背景待機",
+            "record.start": "開始錄音",
+            "record.stop": "停止並儲存錄音",
+            "record.pause": "暫停",
+            "record.resume": "繼續",
+            "record.bookmark": "標記時間點",
+            "record.stealth.enter": "進入全黑暗屏模式",
+            "record.stealth.start": "以全黑暗屏開始錄音",
+            "record.call": "電話錄音匯入 / 擴音通話模式",
+            "record.audio_mode": "收音與降噪模式",
+            "record.speech_lang": "語音辨識語言",
+            "record.ui_lang": "介面語言",
+            "record.tag_location": "記錄錄音地點",
+            "record.sleep_monitor": "打呼與呼吸中止跡象偵測",
+            "record.live_transcript": "即時逐字稿",
+            "sleep.title": "打呼與呼吸暫停跡象分析",
+            "sleep.scan": "掃描打呼與呼吸暫停",
+            "sleep.rescan": "重新掃描",
+            "sleep.scanning": "正在掃描音訊...",
+            "sleep.prompt": "隨時對此錄音檔執行離線聲學掃描，偵測打呼段落與 ≥10 秒疑似呼吸暫停跡象。",
+            "sleep.snores": "打呼次數",
+            "sleep.pauses": "疑似呼吸暫停 (≥10秒)",
+            "sleep.none": "未偵測到明顯打呼或長時間呼吸暫停跡象。",
+            "sleep.disclaimer": "僅供聲學健康參考，非醫療診斷依據；若頻繁出現呼吸暫停跡象請諮詢睡眠專科醫師。",
+            "cc.label": "CC 字幕",
+            "cc.waiting": "按下播放或點選下方逐字稿，即會同步顯示 CC 字幕。",
+            "detail.playback_dsp": "播放人聲專注 / 降噪 / 空間音頻",
+            "detail.retranscribe": "重新辨識逐字稿",
+            "detail.transcript": "逐字稿",
+            "detail.peaks": "偵測到的動靜高峰",
+            "filter.people": "依人物篩選",
+            "filter.places": "依地點篩選",
+            "filter.all": "全部"
+        ],
+        .zhCN: [
+            "tab.record": "录音",
+            "tab.library": "录音库",
+            "tab.people": "人物",
+            "tab.places": "地点",
+            "tab.remote": "远程",
+            "record.ready": "低调后台录音就绪",
+            "record.active": "录音中 · 后台音频已启用",
+            "record.paused": "已暂停 · 后台待机",
+            "record.start": "开始录音",
+            "record.stop": "停止并保存录音",
+            "record.pause": "暂停",
+            "record.resume": "继续",
+            "record.bookmark": "标记时间点",
+            "record.stealth.enter": "进入全黑暗屏模式",
+            "record.stealth.start": "以全黑暗屏开始录音",
+            "record.call": "通话录音导入 / 免提通话模式",
+            "record.audio_mode": "收音与降噪模式",
+            "record.speech_lang": "语音识别语言",
+            "record.ui_lang": "界面语言",
+            "record.tag_location": "记录录音地点",
+            "record.sleep_monitor": "打鼾与呼吸暂停迹象监测",
+            "record.live_transcript": "实时转写",
+            "sleep.title": "打鼾与呼吸暂停迹象分析",
+            "sleep.scan": "扫描打鼾与呼吸暂停",
+            "sleep.rescan": "重新扫描",
+            "sleep.scanning": "正在扫描音频...",
+            "sleep.prompt": "随时对此录音文件执行离线声学扫描，检测打鼾片段与 ≥10 秒疑似呼吸暂停迹象。",
+            "sleep.snores": "打鼾次数",
+            "sleep.pauses": "疑似呼吸暂停 (≥10秒)",
+            "sleep.none": "未检测到明显打鼾或长时间呼吸暂停迹象。",
+            "sleep.disclaimer": "仅供声学健康参考，非医疗诊断依据；如频繁出现呼吸暂停迹象请咨询专业医生。",
+            "cc.label": "CC 字幕",
+            "cc.waiting": "点击播放或下方任意逐字稿即可同步显示 CC 字幕。",
+            "detail.playback_dsp": "播放人声增强 / 降噪 / 空间音频",
+            "detail.retranscribe": "重新识别转写",
+            "detail.transcript": "逐字稿",
+            "detail.peaks": "检测到的声音峰值",
+            "filter.people": "按人物筛选",
+            "filter.places": "按地点筛选",
+            "filter.all": "全部"
+        ],
+        .ja: [
+            "tab.record": "録音",
+            "tab.library": "ライブラリ",
+            "tab.people": "人物",
+            "tab.places": "場所",
+            "tab.remote": "リモート",
+            "record.ready": "バックグラウンド録音待機中",
+            "record.active": "録音中 · バックグラウンド有効",
+            "record.paused": "一時停止中",
+            "record.start": "録音を開始",
+            "record.stop": "録音を停止して保存",
+            "record.pause": "一時停止",
+            "record.resume": "再開",
+            "record.bookmark": "ブックマーク",
+            "record.stealth.enter": "暗転ステルス画面へ",
+            "record.stealth.start": "暗転画面で録音を開始",
+            "record.call": "通話録音インポート / スピーカー通話",
+            "record.audio_mode": "収音・ノイズ低減モード",
+            "record.speech_lang": "音声認識言語",
+            "record.ui_lang": "表示言語",
+            "record.tag_location": "録音場所を記録",
+            "record.sleep_monitor": "いびき・無呼吸兆候モニター",
+            "record.live_transcript": "リアルタイム文字起こし",
+            "sleep.title": "いびき・呼吸停止兆候レポート",
+            "sleep.scan": "いびき・無呼吸をスキャン",
+            "sleep.rescan": "再スキャン",
+            "sleep.scanning": "音声を解析中...",
+            "sleep.prompt": "録音後にいつでもオンデマンドでいびきや10秒以上の呼吸停止兆候を解析できます。",
+            "sleep.snores": "いびき回数",
+            "sleep.pauses": "呼吸停止兆候 (10秒以上)",
+            "sleep.none": "いびきや長時間の呼吸停止兆候は検出されませんでした。",
+            "sleep.disclaimer": "音響ベースの参考指標であり医療診断ではありません。症状が続く場合は専門医にご相談ください。",
+            "cc.label": "CC 字幕",
+            "cc.waiting": "再生するか下の行をタップすると同期 CC 字幕が表示されます。",
+            "detail.playback_dsp": "再生DSP・空間オーディオ",
+            "detail.retranscribe": "再文字起こし",
+            "detail.transcript": "文字起こし",
+            "detail.peaks": "検出された音声・物音ピーク",
+            "filter.people": "人物で絞り込む",
+            "filter.places": "場所で絞り込む",
+            "filter.all": "すべて"
+        ],
+        .ko: [
+            "tab.record": "녹음",
+            "tab.library": "보관함",
+            "tab.people": "인물",
+            "tab.places": "장소",
+            "tab.remote": "원격",
+            "record.ready": "백그라운드 녹음 준비됨",
+            "record.active": "녹음 중 · 백그라운드 활성",
+            "record.paused": "일시 정지됨",
+            "record.start": "녹음 시작",
+            "record.stop": "녹음 중지 및 저장",
+            "record.pause": "일시 정지",
+            "record.resume": "재개",
+            "record.bookmark": "북마크",
+            "record.stealth.enter": "다크 스크린 스텔스 진입",
+            "record.stealth.start": "다크 스크린으로 녹음 시작",
+            "record.call": "통화 녹음 가져오기 / 스피커폰 모드",
+            "record.audio_mode": "오디오 및 노이즈 감소 모드",
+            "record.speech_lang": "음성 인식 언어",
+            "record.ui_lang": "앱 언어",
+            "record.tag_location": "녹음 위치 기록",
+            "record.sleep_monitor": "코골이 및 무호흡 징후 감지",
+            "record.live_transcript": "실시간 자막",
+            "sleep.title": "코골이 및 호흡 정지 징후 분석",
+            "sleep.scan": "코골이·호흡 정지 스캔",
+            "sleep.rescan": "다시 스캔",
+            "sleep.scanning": "오디오 스캔 중...",
+            "sleep.prompt": "녹음 후 언제든 이 파일에서 코골이 구간과 10초 이상 호흡 정지 징후를 스캔할 수 있습니다.",
+            "sleep.snores": "코골이 횟수",
+            "sleep.pauses": "호흡 정지 징후 (10초 이상)",
+            "sleep.none": "뚜렷한 코골이나 장시간 호흡 정지 징후가 감지되지 않았습니다.",
+            "sleep.disclaimer": "음향 기반 참고 지표이며 의료 진단이 아닙니다. 증상이 반복되면 전문의와 상담하세요.",
+            "cc.label": "CC 자막",
+            "cc.waiting": "재생하거나 아래 대사를 탭하면 실시간 CC 자막이 표시됩니다.",
+            "detail.playback_dsp": "재생 음성 집중 / 노이즈 제거 / 공간 음향",
+            "detail.retranscribe": "다시 받아쓰기",
+            "detail.transcript": "스크립트",
+            "detail.peaks": "감지된 소리 피크",
+            "filter.people": "인물별 필터",
+            "filter.places": "장소별 필터",
+            "filter.all": "전체"
+        ]
+    ]
+}

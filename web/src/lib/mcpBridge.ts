@@ -5,6 +5,7 @@ import {
   searchPlaces,
 } from "@/lib/placeRegistry"
 import { computeActivitySpikes, formatTimecode } from "@/lib/sampleSessions"
+import { analyzeSleepBreathingFromSamples } from "@/lib/sleepBreathingAnalyzer"
 import { summarizeParticipants } from "@/lib/voiceDiarizer"
 import {
   findRecordingsByPerson,
@@ -575,6 +576,51 @@ export function attachReVoxMcpBridge(handlers: McpBridgeHandlers): () => void {
             `Bookmarked ${formatTimecode(marker.time, true)}`
           )
           respond({ ok: true, result: marker })
+          break
+        }
+
+        case "get_sleep_breathing_report": {
+          const targetId =
+            typeof input.sessionId === "string" && input.sessionId
+              ? input.sessionId
+              : handlers.getActiveSessionId()
+          const session = sessions.find((s) => s.id === targetId)
+          if (!session) {
+            respond({ ok: false, error: `Session not found: ${targetId}` })
+            return
+          }
+          if (checkLocked(session)) {
+            respond({
+              ok: true,
+              result: {
+                sessionId: session.id,
+                title: session.title,
+                locked: true,
+                requiresPasskey: true,
+              },
+            })
+            return
+          }
+          const report =
+            session.sleepReport ??
+            analyzeSleepBreathingFromSamples(
+              session.activitySamples,
+              session.duration
+            )
+          handlers.onToolExecuted(
+            "get_sleep_breathing_report",
+            `${report.snoreEvents.length} snores, ${report.breathingPauses.length} pauses`
+          )
+          respond({
+            ok: true,
+            result: {
+              sessionId: session.id,
+              title: session.title,
+              disclaimer:
+                "Wellness acoustic indicator only — not a medical sleep apnea diagnosis.",
+              ...report,
+            },
+          })
           break
         }
 

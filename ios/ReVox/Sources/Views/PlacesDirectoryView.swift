@@ -38,17 +38,17 @@ public struct PlacesDirectoryView: View {
                                         )
                                     }
                                 } label: {
-                                    VStack(spacing: 2) {
-                                        ZStack {
-                                            Circle()
-                                                .fill(selectedPlaceId == place.id ? Color(red: 0.84, green: 0.23, blue: 0.18) : Color.accentColor)
-                                                .frame(width: 30, height: 30)
-                                            Text("\(place.sessionCount)")
-                                                .font(.caption.weight(.bold).monospacedDigit())
-                                                .foregroundStyle(.white)
-                                        }
-                                        .shadow(radius: 3)
+                                    ZStack {
+                                        Circle()
+                                            .fill(selectedPlaceId == place.id ? Color.primary : Color.accentColor)
+                                            .frame(width: 30, height: 30)
+                                        Text("\(place.sessionCount)")
+                                            .font(.caption.weight(.bold).monospacedDigit())
+                                            .foregroundStyle(selectedPlaceId == place.id ? Color(.systemBackground) : Color.white)
                                     }
+                                    .shadow(radius: 3)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -81,7 +81,7 @@ public struct PlacesDirectoryView: View {
                             HStack(spacing: 12) {
                                 Image(systemName: "mappin.circle.fill")
                                     .font(.title2)
-                                    .foregroundStyle(selectedPlaceId == place.id ? Color(red: 0.84, green: 0.23, blue: 0.18) : Color.accentColor)
+                                    .foregroundStyle(selectedPlaceId == place.id ? Color.primary : Color.accentColor)
 
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(place.placeName)
@@ -145,7 +145,7 @@ public struct PlaceRecordingsDetailView: View {
                     )
                 )) {
                     Marker(place.placeName, coordinate: coord)
-                        .tint(Color(red: 0.84, green: 0.23, blue: 0.18))
+                        .tint(Color.accentColor)
                 }
                 .frame(height: 170)
                 .listRowInsets(EdgeInsets())

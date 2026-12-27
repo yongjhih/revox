@@ -46,18 +46,20 @@ public enum PlaceRegistry {
             guard let loc = session.location else { continue }
             let normalizedPlace = loc.placeName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
+            let hasValidCoords = abs(loc.latitude) > 0.0001 || abs(loc.longitude) > 0.0001
             var matchedIdx: Int? = nil
             for (idx, cluster) in clusters.enumerated() {
-                let dist = haversineDistanceMeters(
+                let clusterHasCoords = abs(cluster.centroidLat) > 0.0001 || abs(cluster.centroidLon) > 0.0001
+                let withinRadius = hasValidCoords && clusterHasCoords && haversineDistanceMeters(
                     lat1: cluster.centroidLat,
                     lon1: cluster.centroidLon,
                     lat2: loc.latitude,
                     lon2: loc.longitude
-                )
+                ) <= clusterRadiusMeters
                 let sameName = !normalizedPlace.isEmpty
                     && cluster.placeName.lowercased() == normalizedPlace
                     && cluster.locality.lowercased() == loc.locality.lowercased()
-                if dist <= clusterRadiusMeters || sameName {
+                if withinRadius || sameName {
                     matchedIdx = idx
                     break
                 }

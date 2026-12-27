@@ -145,6 +145,7 @@
       <div class="lan-form">
         <input id="lan-endpoint" type="url" placeholder="Optional direct iOS LAN endpoint, e.g. http://192.168.1.42:8421" aria-label="Optional direct iOS LAN endpoint" />
         <input id="lan-pin" type="password" placeholder="Optional PIN" style="max-width:140px;" aria-label="Optional pairing PIN" />
+        <button id="pair-passkey" type="button">Pair with Passkey</button>
         <button id="apply-lan" type="button">Apply LAN Target</button>
       </div>
     </section>
@@ -159,15 +160,40 @@
     const bridgeStatusEl = document.getElementById('bridge-status');
     const lanInput = document.getElementById('lan-endpoint');
     const pinInput = document.getElementById('lan-pin');
+    const pairPasskeyBtn = document.getElementById('pair-passkey');
     const applyLanBtn = document.getElementById('apply-lan');
 
-    // Keep optional LAN endpoint strictly in memory / query param (never store mcp-key or secrets in shared origin storage)
+    // Keep optional LAN endpoint & Passkey session token strictly in memory (never store in shared origin storage)
     let lanBaseUrl = new URLSearchParams(window.location.search).get('lan') || '';
     let lanPin = '';
+    let lanSessionToken = '';
     if (lanBaseUrl) {
       lanInput.value = lanBaseUrl;
       bridgeStatusEl.textContent = `Direct iOS LAN (${lanBaseUrl}) + BroadcastChannel`;
     }
+
+    pairPasskeyBtn.addEventListener('click', async () => {
+      const target = lanInput.value.trim().replace(/\/+$/, '');
+      if (!target) {
+        bridgeStatusEl.textContent = 'Enter iOS LAN endpoint URL first (e.g. http://192.168.1.42:8421)';
+        return;
+      }
+      bridgeStatusEl.textContent = `Waiting for iOS Passkey approval on ${target}...`;
+      try {
+        const res = await fetch(`${target}/api/pair/passkey`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clientLabel: 'ReVox MCP Page' })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        lanBaseUrl = target;
+        lanSessionToken = data.token || '';
+        bridgeStatusEl.textContent = `Paired via Passkey (${data.deviceName || target})`;
+      } catch (err) {
+        bridgeStatusEl.textContent = `Passkey pairing failed: ${err.message}`;
+      }
+    });
 
     applyLanBtn.addEventListener('click', () => {
       lanBaseUrl = lanInput.value.trim().replace(/\/+$/, '');
@@ -286,7 +312,8 @@
     async function callLanApi(path, method = 'GET', body = null, signal) {
       if (!lanBaseUrl) return null;
       const headers = { 'Content-Type': 'application/json' };
-      if (lanPin) headers['X-ReVox-Token'] = lanPin;
+      const token = lanSessionToken || lanPin;
+      if (token) headers['X-ReVox-Token'] = token;
       const res = await fetch(`${lanBaseUrl}${path}`, {
         method,
         headers,
@@ -513,6 +540,14 @@
           const viaStudio = await callOpenStudioTab('find_recordings_by_place', { place }, signal);
           if (viaStudio) return viaStudio;
           const q = String(place || '').toLowerCase();
+          if (lanBaseUrl) {
+            const sessions = await callLanApi('/api/recordings', 'GET', null, signal);
+            const matched = (sessions || []).filter((s) => s.location && (
+              String(s.location.placeName || '').toLowerCase().includes(q) ||
+              String(s.location.locality || '').toLowerCase().includes(q)
+            ));
+            return { source: 'ios-lan', query: place, found: matched.length > 0, recordings: matched };
+          }
           const recordings = FALLBACK_SESSIONS
             .filter((s) => s.location && (
               s.location.placeName.toLowerCase().includes(q) ||
@@ -771,6 +806,40 @@
           const bm = { id: `bm-${Date.now()}`, time: input.timeSeconds ?? 0, note: input.note };
           target.bookmarks.push(bm);
           return { source: 'standalone-sample', bookmark: bm };
+        }
+      },
+      {
+        name: 'get_sleep_breathing_report',
+        description: 'Return detected acoustic snoring episodes and prolonged breathing-pause (>=10s apnea-indicator) timestamps for a recording. Non-medical wellness indicator.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            sessionId: {
+              type: 'string',
+              description: 'Recording session ID (defaults to active session)'
+            }
+          },
+          additionalProperties: false
+        },
+        annotations: {
+          title: 'Get Snoring & Breathing Pause Report',
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false
+        },
+        async execute(input = {}, { signal } = {}) {
+          const viaStudio = await callOpenStudioTab('get_sleep_breathing_report', input, signal);
+          if (viaStudio) return viaStudio;
+          const found = FALLBACK_SESSIONS.find((s) => s.id === input.sessionId) || FALLBACK_SESSIONS[0];
+          return {
+            source: 'standalone-sample',
+            sessionId: found.id,
+            title: found.title,
+            disclaimer: 'Wellness acoustic indicator only — not a medical sleep apnea diagnosis.',
+            snoreEvents: [],
+            breathingPauses: []
+          };
         }
       },
       {

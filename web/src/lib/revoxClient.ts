@@ -1,5 +1,7 @@
+import { AcousticActivityClassifier } from "@/lib/activityClassifier"
 import { buildCaptureAudioConstraints } from "@/lib/audioEnhancer"
-import { VoiceDiarizer, estimatePitchHz } from "@/lib/voiceDiarizer"
+import { SleepBreathingAnalyzer } from "@/lib/sleepBreathingAnalyzer"
+import { VoiceDiarizer } from "@/lib/voiceDiarizer"
 import type {
   ActivityKind,
   ActivitySample,
@@ -14,26 +16,71 @@ import type {
 
 export interface LanConnectionConfig {
   baseUrl: string
-  pin: string
+  pin?: string
+  sessionToken?: string
+}
+
+export interface PasskeyPairResponse {
+  ok: boolean
+  token?: string
+  authMethod?: string
+  deviceName?: string
+  error?: string
 }
 
 export class ReVoxLanClient {
-  private config: LanConnectionConfig
+  private config: { baseUrl: string; pin: string; sessionToken: string }
   private socket: WebSocket | null = null
 
   constructor(config: LanConnectionConfig) {
     this.config = {
       baseUrl: config.baseUrl.replace(/\/+$/, ""),
-      pin: config.pin.trim(),
+      pin: (config.pin ?? "").trim(),
+      sessionToken: (config.sessionToken ?? "").trim(),
     }
+  }
+
+  private activeToken(): string {
+    return this.config.sessionToken || this.config.pin
   }
 
   private headers(): HeadersInit {
     const h: Record<string, string> = { "Content-Type": "application/json" }
-    if (this.config.pin) {
-      h["X-ReVox-Token"] = this.config.pin
+    const token = this.activeToken()
+    if (token) {
+      h["X-ReVox-Token"] = token
     }
     return h
+  }
+
+  /**
+   * Pairs this Webapp Remote with the iOS device via Passkey approval (no PIN required).
+   * The returned ephemeral session token is held strictly in memory on this client instance.
+   */
+  async pairWithPasskey(
+    clientLabel = "ReVox Webapp Remote",
+    credentialId?: string,
+    signal?: AbortSignal
+  ): Promise<PasskeyPairResponse> {
+    const res = await fetch(`${this.config.baseUrl}/api/pair/passkey`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        clientLabel,
+        credentialId: credentialId ?? null,
+      }),
+      signal,
+    })
+    const payload = (await res.json().catch(() => ({}))) as PasskeyPairResponse
+    if (!res.ok || !payload.ok) {
+      throw new Error(
+        payload.error || `Passkey pairing failed (HTTP ${res.status})`
+      )
+    }
+    if (payload.token) {
+      this.config.sessionToken = payload.token
+    }
+    return payload
   }
 
   async fetchStatus(signal?: AbortSignal): Promise<RecorderStateSnapshot> {
@@ -85,7 +132,9 @@ export class ReVoxLanClient {
     onClose?: () => void
   ): void {
     this.disconnect()
-    const wsUrl = this.config.baseUrl.replace(/^http/i, "ws") + "/ws"
+    const token = this.activeToken()
+    const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : ""
+    const wsUrl = this.config.baseUrl.replace(/^http/i, "ws") + `/ws${tokenQuery}`
     const ws = new WebSocket(wsUrl)
     ws.onmessage = (event) => {
       try {
@@ -157,7 +206,8 @@ export class BrowserLocalRecorder {
   private pausedAccumMs = 0
   private pauseStartedPerf = 0
   private isPausedState = false
-  private noiseFloorDb = -52
+  private classifier = new AcousticActivityClassifier()
+  private sleepAnalyzer = new SleepBreathingAnalyzer()
   private recognition: BrowserSpeechRecognition | null = null
   private livePartial = ""
   private locale = "zh-TW"
@@ -185,7 +235,8 @@ export class BrowserLocalRecorder {
     this.segments = []
     this.bookmarks = []
     this.livePartial = ""
-    this.noiseFloorDb = -52
+    this.classifier.reset()
+    this.sleepAnalyzer.reset()
     this.pausedAccumMs = 0
     this.isPausedState = false
     this.diarizer.reset()
@@ -208,7 +259,7 @@ export class BrowserLocalRecorder {
     this.audioContext = ctx
     const source = ctx.createMediaStreamSource(stream)
     const analyser = ctx.createAnalyser()
-    analyser.fftSize = 1024
+    analyser.fftSize = 4096
     source.connect(analyser)
     this.analyser = analyser
 
@@ -224,71 +275,43 @@ export class BrowserLocalRecorder {
 
     const buf = new Float32Array(analyser.fftSize)
     this.timerId = window.setInterval(() => {
-      if (this.isPausedState || !this.analyser) return
+      if (this.isPausedState || !this.analyser || !this.audioContext) return
       this.analyser.getFloatTimeDomainData(buf)
 
-      let sumSq = 0
-      let peak = 0
-      let zcr = 0
-      let prev = buf[0] ?? 0
-      for (let i = 0; i < buf.length; i += 1) {
-        const s = buf[i]
-        const abs = Math.abs(s)
-        if (abs > peak) peak = abs
-        sumSq += s * s
-        if ((s >= 0 && prev < 0) || (s < 0 && prev >= 0)) zcr += 1
-        prev = s
-      }
-
-      const rms = Math.sqrt(sumSq / buf.length)
-      const rmsDb = Math.max(-60, 20 * Math.log10(Math.max(rms, 1e-6)))
-      const peakDb = Math.max(-60, 20 * Math.log10(Math.max(peak, 1e-6)))
-      const zcrRatio = zcr / buf.length
-
-      if (rmsDb < this.noiseFloorDb + 4) {
-        this.noiseFloorDb = this.noiseFloorDb * 0.94 + rmsDb * 0.06
-      }
-      const snr = rmsDb - this.noiseFloorDb
-      const level = Math.min(1, Math.max(0.05, (rmsDb + 60) / 54))
-
-      let kind: ActivityKind = "quiet"
-      if (snr > 13 && zcrRatio >= 0.03 && zcrRatio <= 0.35) {
-        kind = "speech"
-      } else if (snr > 7.5 || (peakDb - rmsDb > 11 && snr > 5)) {
-        kind = "motion"
-      }
-
+      const decision = this.classifier.classify(buf, this.audioContext.sampleRate)
       let speakerId: string | null = null
-      if (kind === "speech" && this.audioContext) {
-        const pitchHz = estimatePitchHz(buf, this.audioContext.sampleRate)
-        if (pitchHz !== null) {
-          const spk = this.diarizer.observe({
-            pitchHz,
-            brightness: zcrRatio,
-            duration: 0.2,
-          })
-          speakerId = spk.id
-          this.latestSpeaker = spk
-        }
+      if (decision.kind === "speech" && decision.pitchHz !== null) {
+        const spk = this.diarizer.observe({
+          pitchHz: decision.pitchHz,
+          brightness: decision.zcr,
+          duration: 0.2,
+        })
+        speakerId = spk.id
+        this.latestSpeaker = spk
       }
 
       const elapsed =
         (performance.now() - this.startPerf - this.pausedAccumMs) / 1000
+      this.sleepAnalyzer.observe(
+        buf,
+        this.audioContext.sampleRate,
+        Math.max(0, elapsed - 0.2)
+      )
       const sample: ActivitySample = {
         id: this.samples.length,
         time: Number(elapsed.toFixed(2)),
-        rmsDb: Number(rmsDb.toFixed(1)),
-        peakDb: Number(peakDb.toFixed(1)),
-        level: Number(level.toFixed(3)),
-        kind,
+        rmsDb: decision.rmsDb,
+        peakDb: decision.peakDb,
+        level: decision.level,
+        kind: decision.kind,
         speakerId,
       }
       this.samples.push(sample)
       callbacks.onTick({
         elapsed,
-        level,
-        rmsDb,
-        kind,
+        level: decision.level,
+        rmsDb: decision.rmsDb,
+        kind: decision.kind,
         speakerId,
         speakers: this.diarizer.currentSpeakers(),
         sample,
@@ -443,6 +466,12 @@ export class BrowserLocalRecorder {
       audioCaptureMode: this.captureMode,
       channelCount: this.channelCount,
       location: this.location,
+      sleepReport: (() => {
+        const rep = this.sleepAnalyzer.buildSummary(elapsed)
+        return rep.snoreEvents.length > 0 || rep.breathingPauses.length > 0
+          ? rep
+          : null
+      })(),
       isPasskeyProtected: false,
       passkeyCredentialId: null,
       speakers: this.diarizer.currentSpeakers(),

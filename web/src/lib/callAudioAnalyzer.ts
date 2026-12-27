@@ -1,8 +1,9 @@
+import { AcousticActivityClassifier } from "@/lib/activityClassifier"
 import { computeActivitySpikes, formatTimecode } from "@/lib/sampleSessions"
-import { VoiceDiarizer, estimatePitchHz } from "@/lib/voiceDiarizer"
+import { analyzeSleepBreathingPcm } from "@/lib/sleepBreathingAnalyzer"
+import { VoiceDiarizer } from "@/lib/voiceDiarizer"
 import { reconcileVoicePeople } from "@/lib/voicePersonRegistry"
 import type {
-  ActivityKind,
   ActivitySample,
   RecordingSession,
   SpeakerProfile,
@@ -35,15 +36,35 @@ export function analyzeMonoPcm(
     Math.min(bucketCount, Math.floor(totalSamples / 64) || 20)
   )
   const chunkSize = Math.max(1, Math.floor(totalSamples / buckets))
+  const bucketDuration = duration / Math.max(1, buckets)
 
-  const metrics: Array<{
-    time: number
-    rmsDb: number
-    peakDb: number
-    zcr: number
-    start: number
-    len: number
-  }> = []
+  // Pre-estimate quiet noise floor from the 15th percentile RMS
+  const rmsValues: number[] = []
+  for (let b = 0; b < buckets; b += 1) {
+    const start = b * chunkSize
+    const end = Math.min(totalSamples, start + chunkSize)
+    const len = end - start
+    if (len <= 0) continue
+    let sumSq = 0
+    for (let i = start; i < end; i += 1) {
+      const v = samples[i]
+      sumSq += v * v
+    }
+    rmsValues.push(
+      Math.max(-60, 20 * Math.log10(Math.max(Math.sqrt(sumSq / len), 1e-6)))
+    )
+  }
+  rmsValues.sort((a, b) => a - b)
+  const floorIdx = Math.min(
+    Math.max(0, rmsValues.length - 1),
+    Math.floor(rmsValues.length * 0.15)
+  )
+  const initialFloor =
+    rmsValues.length > 0 ? Math.min(-34, rmsValues[floorIdx]) : -52
+
+  const classifier = new AcousticActivityClassifier(initialFloor)
+  const diarizer = new VoiceDiarizer()
+  const activitySamples: ActivitySample[] = []
 
   for (let b = 0; b < buckets; b += 1) {
     const start = b * chunkSize
@@ -51,75 +72,29 @@ export function analyzeMonoPcm(
     const len = end - start
     if (len <= 0) continue
 
-    let sumSq = 0
-    let peak = 0
-    let zc = 0
-    let prev = samples[start]
-    for (let i = start; i < end; i += 1) {
-      const v = samples[i]
-      const a = Math.abs(v)
-      if (a > peak) peak = a
-      sumSq += v * v
-      if ((v >= 0 && prev < 0) || (v < 0 && prev >= 0)) zc += 1
-      prev = v
-    }
-
-    const rms = Math.sqrt(sumSq / len)
-    const rmsDb = Math.max(-60, 20 * Math.log10(Math.max(rms, 1e-6)))
-    const peakDb = Math.max(-60, 20 * Math.log10(Math.max(peak, 1e-6)))
-    const zcr = zc / len
-    metrics.push({ time: start / sampleRate, rmsDb, peakDb, zcr, start, len })
-  }
-
-  const sortedRms = metrics.map((m) => m.rmsDb).sort((a, b) => a - b)
-  const floorIdx = Math.min(
-    sortedRms.length - 1,
-    Math.max(0, Math.floor(sortedRms.length * 0.2))
-  )
-  const noiseFloorDb =
-    sortedRms.length > 0 ? Math.min(-32, sortedRms[floorIdx]) : -52
-
-  const diarizer = new VoiceDiarizer()
-  const bucketDuration = duration / Math.max(1, metrics.length)
-  const activitySamples: ActivitySample[] = []
-
-  for (let idx = 0; idx < metrics.length; idx += 1) {
-    const m = metrics[idx]
-    const snr = m.rmsDb - noiseFloorDb
-    const level = Math.min(1, Math.max(0.05, (m.rmsDb + 60) / 54))
-
-    let kind: ActivityKind = "quiet"
-    if (snr > 12 && m.zcr >= 0.01 && m.zcr <= 0.35) {
-      kind = "speech"
-    } else if (snr > 6.5 || (m.peakDb - m.rmsDb > 11 && snr > 4.5)) {
-      kind = "motion"
-    }
+    const slice =
+      samples instanceof Float32Array
+        ? samples.subarray(start, end)
+        : samples.slice(start, end)
+    const decision = classifier.classify(slice, sampleRate)
 
     let speakerId: string | null = null
-    if (kind === "speech") {
-      const sliceLen = Math.min(m.len, 2048)
-      const frame = new Float32Array(sliceLen)
-      for (let i = 0; i < sliceLen; i += 1) {
-        frame[i] = samples[m.start + i]
-      }
-      const pitch = estimatePitchHz(frame, sampleRate)
-      if (pitch !== null) {
-        const spk = diarizer.observe({
-          pitchHz: pitch,
-          brightness: m.zcr,
-          duration: bucketDuration,
-        })
-        speakerId = spk.id
-      }
+    if (decision.kind === "speech" && decision.pitchHz !== null) {
+      const spk = diarizer.observe({
+        pitchHz: decision.pitchHz,
+        brightness: decision.zcr,
+        duration: bucketDuration,
+      })
+      speakerId = spk.id
     }
 
     activitySamples.push({
-      id: idx,
-      time: Number(m.time.toFixed(2)),
-      rmsDb: Number(m.rmsDb.toFixed(1)),
-      peakDb: Number(m.peakDb.toFixed(1)),
-      level: Number(level.toFixed(3)),
-      kind,
+      id: activitySamples.length,
+      time: Number((start / sampleRate).toFixed(2)),
+      rmsDb: decision.rmsDb,
+      peakDb: decision.peakDb,
+      level: decision.level,
+      kind: decision.kind,
       speakerId,
     })
   }
@@ -155,6 +130,7 @@ export async function importCallAudioFileInBrowser(options: {
 
   const mono = decoded.getChannelData(0)
   const analysis = analyzeMonoPcm(mono, decoded.sampleRate)
+  const sleepSummary = analyzeSleepBreathingPcm(mono, decoded.sampleRate)
   const audioObjectUrl = URL.createObjectURL(options.file)
   const sessionId = `call-${Date.now()}`
 
@@ -199,6 +175,11 @@ export async function importCallAudioFileInBrowser(options: {
     isSample: false,
     deviceName: "Phone Call Import",
     sourceKind: "phone_call",
+    sleepReport:
+      sleepSummary.snoreEvents.length > 0 ||
+      sleepSummary.breathingPauses.length > 0
+        ? sleepSummary
+        : null,
     isPasskeyProtected: Boolean(options.lockWithPasskey),
     passkeyCredentialId: null,
     speakers: analysis.speakers,

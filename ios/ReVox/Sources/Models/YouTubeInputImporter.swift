@@ -28,18 +28,18 @@ public enum YouTubeInputImporter {
     public static let presets: [YouTubeTestPreset] = [
         YouTubeTestPreset(
             id: "yt-google-io",
-            label: "Keynote Demo — Multi-Speaker Tech Talk",
-            url: "https://www.youtube.com/watch?v=XEzRZ35urlk",
-            title: "Google Keynote Audio Test (YouTube)",
+            label: "Google Keynote (Google I/O '24) — Real Excerpt",
+            url: "https://www.youtube.com/watch?v=XEzRZ35urlk&t=107s",
+            title: "Google Keynote (Google I/O ‘24)",
             channel: "Google",
-            duration: 180,
+            duration: 240,
             sampleTranscript: """
-            0:08 Speaker A: Welcome everyone to today's product architecture walkthrough. Let's look at how on-device audio transcription stays fast even completely offline.
-            0:34 [Applause and stage movement]
-            0:42 Speaker B: When you scrub across a long keynote or meeting, seeing exactly where active speech starts makes jumping to key answers instant.
-            1:18 Speaker A: We also track speaker transitions automatically so Speaker A, Speaker B, and Speaker C are separated clearly across sessions.
-            1:52 [Audience laughter and chair noise]
-            2:05 Speaker C: And with MCP Pages, your local assistant can search transcripts and jump right to the matching timestamp in the YouTube test session.
+            0:00 [Cheers and Applause]
+            0:01 >>WOMAN: Google's ambitions in artificial intelligence.
+            0:03 >>MAN: Google launches Gemini, the generative AI. And it's completely changing the way we work.
+            1:47 >>SUNDAR PICHAI: Hi, everyone. Good morning. Welcome to Google I/O. It's great to have all of you with us.
+            2:00 >>SUNDAR PICHAI: We have a few thousand developers with us here today at Shoreline. Millions more are joining virtually around the world. Thanks to everyone for being here.
+            2:18 [Cheers and Applause]
             """
         ),
         YouTubeTestPreset(
@@ -141,6 +141,27 @@ public enum YouTubeInputImporter {
         return total
     }
 
+    /// Cleans HTML entities (`&gt;`, `&nbsp;`, `&#39;`, etc.) and inline VTT `<c>` / `<00:00:...>` cue tags.
+    public static func decodeCaptionText(_ raw: String) -> String {
+        var text = raw
+            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("• ") {
+            text = String(text.dropFirst(2))
+        }
+        return text
+    }
+
+    /// Parses YouTube "Show transcript", SRT, or real WebVTT subtitles (including `>>SUNDAR PICHAI:` / `>>WOMAN:` cues)
+    /// and merges fragmented 2-second caption cues into clean readable sentences.
     public static func parseTimedTranscript(_ raw: String) -> [TranscriptSegment] {
         let lines = raw.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var rawItems: [(start: Double, end: Double?, text: String)] = []
@@ -148,7 +169,13 @@ public enum YouTubeInputImporter {
         var i = 0
         while i < lines.count {
             let line = lines[i].trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line == "WEBVTT" || Int(line) != nil {
+            if line.isEmpty
+                || line == "WEBVTT"
+                || line.hasPrefix("Kind:")
+                || line.hasPrefix("Language:")
+                || line.hasPrefix("NOTE")
+                || line.hasPrefix("STYLE")
+                || Int(line) != nil {
                 i += 1
                 continue
             }
@@ -163,7 +190,7 @@ public enum YouTubeInputImporter {
                         i += 1
                         body.append(lines[i].trimmingCharacters(in: .whitespaces))
                     }
-                    let joined = body.joined(separator: " ")
+                    let joined = decodeCaptionText(body.joined(separator: " "))
                     if !joined.isEmpty {
                         rawItems.append((start, end, joined))
                     }
@@ -177,7 +204,10 @@ public enum YouTubeInputImporter {
             if parts.count == 2 {
                 let token = parts[0].trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
                 if isTimestampToken(token) {
-                    rawItems.append((parseTimeToken(token), nil, parts[1].trimmingCharacters(in: .whitespaces)))
+                    let clean = decodeCaptionText(parts[1])
+                    if !clean.isEmpty {
+                        rawItems.append((parseTimeToken(token), nil, clean))
+                    }
                     i += 1
                     continue
                 }
@@ -186,7 +216,7 @@ public enum YouTubeInputImporter {
             // Standalone timestamp followed by text line
             let solo = line.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
             if isTimestampToken(solo), i + 1 < lines.count {
-                let next = lines[i + 1].trimmingCharacters(in: .whitespaces)
+                let next = decodeCaptionText(lines[i + 1])
                 if !next.isEmpty && !isTimestampToken(next) {
                     rawItems.append((parseTimeToken(solo), nil, next))
                     i += 2
@@ -197,6 +227,7 @@ public enum YouTubeInputImporter {
             i += 1
         }
 
+        // Map real speaker names (`SUNDAR PICHAI`, `WOMAN`, `MAN`, `Speaker B`) to stable A/B/C IDs
         let defaults: [String: (VoiceGenderEstimate, Double)] = [
             "A": (.male, 124),
             "B": (.female, 216),
@@ -204,53 +235,160 @@ public enum YouTubeInputImporter {
             "D": (.female, 204)
         ]
 
-        return rawItems.enumerated().map { idx, item in
-            let nextStart = idx + 1 < rawItems.count ? rawItems[idx + 1].start : nil
-            let endTime = item.end ?? (nextStart.map { min(max(item.start + 2, $0 - 0.3), item.start + 22) } ?? (item.start + 10))
-            let trimmedText = item.text
+        var namedSpeakerToId: [String: (id: String, label: String, voice: VoiceGenderEstimate, pitch: Double)] = [:]
+        var nextSpeakerIndex = 0
+        var activeSpeaker: (id: String, label: String, voice: VoiceGenderEstimate, pitch: Double) = ("A", "Speaker A", .male, 124)
 
-            if trimmedText.hasPrefix("[") && trimmedText.hasSuffix("]") {
-                return TranscriptSegment(
-                    id: "yt-seg-\(idx)",
+        func registerNamedSpeaker(_ rawName: String) -> (id: String, label: String, voice: VoiceGenderEstimate, pitch: Double) {
+            let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = trimmedName.lowercased()
+            if let existing = namedSpeakerToId[key] {
+                return existing
+            }
+            if key.hasPrefix("speaker "), trimmedName.count == 9, let letter = trimmedName.last?.uppercased(), letter >= "A", letter <= "Z" {
+                let def = defaults[letter] ?? (.neutral, 172)
+                let entry = (letter, "Speaker \(letter)", def.0, def.1)
+                namedSpeakerToId[key] = entry
+                return entry
+            }
+            let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+            let id = nextSpeakerIndex < letters.count ? String(letters[nextSpeakerIndex]) : "S\(nextSpeakerIndex + 1)"
+            nextSpeakerIndex += 1
+            let niceLabel = trimmedName == trimmedName.uppercased() ? trimmedName.capitalized : trimmedName
+            let voice: VoiceGenderEstimate
+            let pitch: Double
+            if key.contains("woman") || key.contains("female") || key.contains("ms.") {
+                voice = .female; pitch = 216
+            } else if key.contains("man") || key.contains("male") || key.contains("mr.") || key.contains("sundar") {
+                voice = .male; pitch = 124
+            } else {
+                let def = defaults[id] ?? (.neutral, 172)
+                voice = def.0; pitch = def.1
+            }
+            let entry = (id, niceLabel, voice, pitch)
+            namedSpeakerToId[key] = entry
+            return entry
+        }
+
+        // Expand any mid-cue `>>` speaker turns into distinct chronological sub-items
+        var expandedItems: [(start: Double, end: Double?, text: String, hadChevron: Bool)] = []
+        for item in rawItems {
+            let chunks = item.text.components(separatedBy: ">>")
+            if chunks.count <= 1 {
+                expandedItems.append((item.start, item.end, item.text, false))
+            } else {
+                for (cIdx, rawChunk) in chunks.enumerated() {
+                    let trimmed = rawChunk.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty { continue }
+                    expandedItems.append((item.start, item.end, trimmed, cIdx > 0))
+                }
+            }
+        }
+
+        // First expand raw items into tagged utterances, then merge short adjacent cues from the same speaker
+        var parsed: [TranscriptSegment] = []
+
+        for (idx, item) in expandedItems.enumerated() {
+            let nextStart = idx + 1 < expandedItems.count ? expandedItems[idx + 1].start : nil
+            let endTime = item.end ?? (nextStart.map { min(max(item.start + 1.5, $0 - 0.1), item.start + 18) } ?? (item.start + 8))
+            var body = item.text
+            var speakerChanged = item.hadChevron
+
+            // Pure bracketed ambient event: [Cheers and Applause] or [Applause].
+            if body.hasPrefix("[") && (body.hasSuffix("]") || body.hasSuffix("].")) {
+                parsed.append(TranscriptSegment(
+                    id: "yt-seg-\(parsed.count)",
                     startTime: item.start,
-                    endTime: max(item.start + 2, endTime),
-                    text: trimmedText,
+                    endTime: max(item.start + 1.5, endTime),
+                    text: body,
                     confidence: 0.85,
                     speakerId: nil,
                     speakerLabel: "Ambient Audio",
                     voiceEstimate: nil,
                     pitchHz: nil,
                     kind: .ambientMotion
-                )
+                ))
+                continue
             }
 
-            var speakerId = "A"
-            var body = trimmedText
-            if trimmedText.lowercased().hasPrefix("speaker "), trimmedText.count > 10 {
-                let letterIdx = trimmedText.index(trimmedText.startIndex, offsetBy: 8)
-                let letter = String(trimmedText[letterIdx]).uppercased()
-                if let sepRange = trimmedText.range(of: ":") ?? trimmedText.range(of: "：") {
-                    if letter >= "A" && letter <= "Z" {
-                        speakerId = letter
-                        body = String(trimmedText[sepRange.upperBound...]).trimmingCharacters(in: .whitespaces)
-                    }
+            // Strip leading bracketed cue before spoken text (e.g. "[Cheers and Applause]. >>SUNDAR PICHAI: Hi")
+            if body.hasPrefix("["), let closeIdx = body.firstIndex(of: "]") {
+                let after = body[body.index(after: closeIdx)...]
+                    .trimmingCharacters(in: CharacterSet(charactersIn: ". \t"))
+                if !after.isEmpty {
+                    let bracket = String(body[...closeIdx])
+                    parsed.append(TranscriptSegment(
+                        id: "yt-seg-\(parsed.count)",
+                        startTime: item.start,
+                        endTime: max(item.start + 1.0, item.start + 1.5),
+                        text: bracket,
+                        confidence: 0.85,
+                        speakerId: nil,
+                        speakerLabel: "Ambient Audio",
+                        voiceEstimate: nil,
+                        pitchHz: nil,
+                        kind: .ambientMotion
+                    ))
+                    body = after
                 }
             }
 
-            let profile = defaults[speakerId] ?? (.neutral, 172)
-            return TranscriptSegment(
-                id: "yt-seg-\(idx)",
+            // Handle YouTube `>>` speaker change prefix (e.g. ">>SUNDAR PICHAI: Hi" or ">> Next speaker")
+            if body.hasPrefix(">>") {
+                speakerChanged = true
+                body = body.dropFirst(2).trimmingCharacters(in: .whitespaces)
+            }
+
+            // Extract named speaker prefix ("SUNDAR PICHAI: ...", "WOMAN: ...", "Speaker B: ...")
+            if let colonRange = body.range(of: ":") ?? body.range(of: "：") {
+                let candidate = String(body[..<colonRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+                let rest = String(body[colonRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+                let looksLikeSpeaker = !candidate.isEmpty
+                    && candidate.count <= 28
+                    && candidate.split(separator: " ").count <= 4
+                    && (speakerChanged || candidate.lowercased().hasPrefix("speaker ") || candidate == candidate.uppercased())
+                if looksLikeSpeaker && !rest.isEmpty {
+                    activeSpeaker = registerNamedSpeaker(candidate)
+                    body = rest
+                    speakerChanged = true
+                }
+            }
+
+            // Deduplicate rolling YouTube auto-caption prefix overlap with previous segment
+            if let last = parsed.last,
+               last.kind == .speech,
+               !speakerChanged,
+               last.speakerId == activeSpeaker.id,
+               item.start - last.endTime <= 1.2 {
+                if last.text.lowercased().hasSuffix(body.lowercased()) {
+                    continue
+                }
+                let combinedDur = max(endTime, last.endTime) - last.startTime
+                let lastEndsSentence = last.text.last.map { ".?!。？！".contains($0) } ?? false
+                if combinedDur <= 14.0 && !(lastEndsSentence && combinedDur >= 5.0) {
+                    var merged = last
+                    merged.endTime = max(last.endTime, endTime)
+                    merged.text = "\(last.text) \(body)".trimmingCharacters(in: .whitespaces)
+                    parsed[parsed.count - 1] = merged
+                    continue
+                }
+            }
+
+            parsed.append(TranscriptSegment(
+                id: "yt-seg-\(parsed.count)",
                 startTime: item.start,
-                endTime: max(item.start + 2, endTime),
+                endTime: max(item.start + 1.5, endTime),
                 text: body,
-                confidence: 0.93,
-                speakerId: speakerId,
-                speakerLabel: "Speaker \(speakerId)",
-                voiceEstimate: profile.0,
-                pitchHz: profile.1,
+                confidence: 0.94,
+                speakerId: activeSpeaker.id,
+                speakerLabel: activeSpeaker.label,
+                voiceEstimate: activeSpeaker.voice,
+                pitchHz: activeSpeaker.pitch,
                 kind: .speech
-            )
+            ))
         }
+
+        return parsed
     }
 
     public static func buildSession(
@@ -323,7 +461,7 @@ public enum YouTubeInputImporter {
             title: title,
             createdAt: Date(),
             duration: duration,
-            localeIdentifier: "zh-TW",
+            localeIdentifier: "en-US",
             isSample: false,
             deviceName: "YouTube · \(channelName)",
             sourceKind: .youtube,

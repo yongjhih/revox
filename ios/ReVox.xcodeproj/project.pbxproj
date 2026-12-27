@@ -19,6 +19,9 @@
 		AA0001152D00000100000001 /* PlaceRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002162D00000100000001 /* PlaceRegistry.swift */; };
 		AA0001162D00000100000001 /* LocationCaptureService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002172D00000100000001 /* LocationCaptureService.swift */; };
 		AA0001172D00000100000001 /* PlacesDirectoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002182D00000100000001 /* PlacesDirectoryView.swift */; };
+		AA0001182D00000100000001 /* AcousticActivityClassifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002192D00000100000001 /* AcousticActivityClassifier.swift */; };
+		AA0001192D00000100000001 /* AppLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00021A2D00000100000001 /* AppLocalization.swift */; };
+		AA00011A2D00000100000001 /* SleepBreathingAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00021B2D00000100000001 /* SleepBreathingAnalyzer.swift */; };
 		AA00010E2D00000100000001 /* PasskeyAccessManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00020F2D00000100000001 /* PasskeyAccessManager.swift */; };
 		AA0001032D00000100000001 /* SpeechTranscriber.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002032D00000100000001 /* SpeechTranscriber.swift */; };
 		AA0001042D00000100000001 /* AudioRecorderEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002042D00000100000001 /* AudioRecorderEngine.swift */; };
@@ -46,6 +49,9 @@
 		AA0002162D00000100000001 /* PlaceRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaceRegistry.swift; sourceTree = "<group>"; };
 		AA0002172D00000100000001 /* LocationCaptureService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationCaptureService.swift; sourceTree = "<group>"; };
 		AA0002182D00000100000001 /* PlacesDirectoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlacesDirectoryView.swift; sourceTree = "<group>"; };
+		AA0002192D00000100000001 /* AcousticActivityClassifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AcousticActivityClassifier.swift; sourceTree = "<group>"; };
+		AA00021A2D00000100000001 /* AppLocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLocalization.swift; sourceTree = "<group>"; };
+		AA00021B2D00000100000001 /* SleepBreathingAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepBreathingAnalyzer.swift; sourceTree = "<group>"; };
 		AA00020F2D00000100000001 /* PasskeyAccessManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasskeyAccessManager.swift; sourceTree = "<group>"; };
 		AA0002032D00000100000001 /* SpeechTranscriber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechTranscriber.swift; sourceTree = "<group>"; };
 		AA0002042D00000100000001 /* AudioRecorderEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRecorderEngine.swift; sourceTree = "<group>"; };
@@ -108,6 +114,9 @@
 				AA0002102D00000100000001 /* VoicePersonRegistry.swift */,
 				AA0002122D00000100000001 /* YouTubeInputImporter.swift */,
 				AA0002162D00000100000001 /* PlaceRegistry.swift */,
+				AA0002192D00000100000001 /* AcousticActivityClassifier.swift */,
+				AA00021A2D00000100000001 /* AppLocalization.swift */,
+				AA00021B2D00000100000001 /* SleepBreathingAnalyzer.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -226,6 +235,9 @@
 				AA0001152D00000100000001 /* PlaceRegistry.swift in Sources */,
 				AA0001162D00000100000001 /* LocationCaptureService.swift in Sources */,
 				AA0001172D00000100000001 /* PlacesDirectoryView.swift in Sources */,
+				AA0001182D00000100000001 /* AcousticActivityClassifier.swift in Sources */,
+				AA0001192D00000100000001 /* AppLocalization.swift in Sources */,
+				AA00011A2D00000100000001 /* SleepBreathingAnalyzer.swift in Sources */,
 				AA00010E2D00000100000001 /* PasskeyAccessManager.swift in Sources */,
 				AA0001032D00000100000001 /* SpeechTranscriber.swift in Sources */,
 				AA0001042D00000100000001 /* AudioRecorderEngine.swift in Sources */,

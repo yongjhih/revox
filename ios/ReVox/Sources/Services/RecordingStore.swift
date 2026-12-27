@@ -103,6 +103,19 @@ public final class RecordingStore: ObservableObject {
         persist()
     }
 
+    public func replaceTranscript(sessionId: String, segments: [TranscriptSegment], localeIdentifier: String) {
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
+        sessions[idx].transcript = segments
+        sessions[idx].localeIdentifier = localeIdentifier
+        persist()
+    }
+
+    public func updateSleepReport(sessionId: String, report: SleepBreathingSummary?) {
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
+        sessions[idx].sleepReport = report
+        persist()
+    }
+
     public func setPasskeyProtection(sessionId: String, enabled: Bool) {
         guard let idx = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
         sessions[idx].isPasskeyProtected = enabled
@@ -415,6 +428,27 @@ public final class RecordingStore: ObservableObject {
                     administrativeArea: "Taipei City",
                     country: "Taiwan",
                     capturedAt: Date().addingTimeInterval(-3600 * 34)
+                ),
+                sleepReport: SleepBreathingSummary(
+                    snoreEvents: [
+                        SnoreEvent(id: "sn-1", startTime: 18.0, endTime: 19.6, peakDb: -21.0, lowBandRatio: 0.72, intensity: .moderate),
+                        SnoreEvent(id: "sn-2", startTime: 23.0, endTime: 24.8, peakDb: -18.5, lowBandRatio: 0.75, intensity: .moderate),
+                        SnoreEvent(id: "sn-3", startTime: 39.2, endTime: 41.0, peakDb: -11.4, lowBandRatio: 0.79, intensity: .loud)
+                    ],
+                    breathingPauses: [
+                        BreathingPauseEvent(
+                            id: "bp-1",
+                            startTime: 24.8,
+                            endTime: 39.2,
+                            durationSeconds: 14.4,
+                            followedByRecoveryGasp: true,
+                            recoveryPeakDb: -11.4,
+                            severity: .elevated
+                        )
+                    ],
+                    totalSnoreSeconds: 5.2,
+                    longestPauseSeconds: 14.4,
+                    pausesPerHour: 24.0
                 ),
                 isPasskeyProtected: false,
                 speakers: [

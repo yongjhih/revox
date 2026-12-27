@@ -14,7 +14,8 @@ public struct RootAdaptiveView: View {
 
     @State private var isStealthPresented: Bool = false
     @State private var stealthFaceMode: StealthFaceMode = .pureBlack
-    @State private var localeIdentifier: String = "zh-TW"
+    @AppStorage("revox.uiLanguage") private var uiLanguageRaw: String = AppUILanguage.auto.rawValue
+    @AppStorage("revox.speechLocale") private var speechLocaleRaw: String = SpeechLocaleChoice.auto.rawValue
     @State private var liveFilter: TimelineActivityFilter = .all
     @State private var showRemoteSheetInSplit: Bool = false
     @State private var showPeopleSheetInSplit: Bool = false
@@ -27,6 +28,22 @@ public struct RootAdaptiveView: View {
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
 
     public init() {}
+
+    private var uiLanguage: AppUILanguage {
+        AppUILanguage(rawValue: uiLanguageRaw) ?? .auto
+    }
+
+    private var speechChoice: SpeechLocaleChoice {
+        SpeechLocaleChoice(rawValue: speechLocaleRaw) ?? .auto
+    }
+
+    private var effectiveSpeechLocale: String {
+        speechChoice.resolvedLocaleIdentifier(uiLanguage: uiLanguage)
+    }
+
+    private func L(_ key: String) -> String {
+        ReVoxL10n.text(key, language: uiLanguage)
+    }
 
     public var body: some View {
         GeometryReader { geo in
@@ -118,7 +135,8 @@ public struct RootAdaptiveView: View {
                             RemoteBridgeView(
                                 server: server,
                                 stealthFaceMode: $stealthFaceMode,
-                                localeIdentifier: $localeIdentifier
+                                uiLanguageRaw: $uiLanguageRaw,
+                                speechLocaleRaw: $speechLocaleRaw
                             )
                             .toolbar {
                                 ToolbarItem(placement: .confirmationAction) {
@@ -135,12 +153,12 @@ public struct RootAdaptiveView: View {
                                 .navigationTitle("ReVox")
                         }
                         .tabItem {
-                            Label("Record", systemImage: "mic.fill")
+                            Label(L("tab.record"), systemImage: "mic.fill")
                         }
 
                         NavigationStack {
                             libraryListView(isSplitView: false)
-                                .navigationTitle("Library")
+                                .navigationTitle(L("tab.library"))
                                 .toolbar {
                                     ToolbarItemGroup(placement: .topBarTrailing) {
                                         Button {
@@ -157,7 +175,7 @@ public struct RootAdaptiveView: View {
                                 }
                         }
                         .tabItem {
-                            Label("Library", systemImage: "waveform.path.ecg")
+                            Label(L("tab.library"), systemImage: "waveform.path.ecg")
                         }
 
                         NavigationStack {
@@ -168,7 +186,7 @@ public struct RootAdaptiveView: View {
                             )
                         }
                         .tabItem {
-                            Label("People", systemImage: "person.2.fill")
+                            Label(L("tab.people"), systemImage: "person.2.fill")
                         }
 
                         NavigationStack {
@@ -179,18 +197,19 @@ public struct RootAdaptiveView: View {
                             )
                         }
                         .tabItem {
-                            Label("Places", systemImage: "map.fill")
+                            Label(L("tab.places"), systemImage: "map.fill")
                         }
 
                         NavigationStack {
                             RemoteBridgeView(
                                 server: server,
                                 stealthFaceMode: $stealthFaceMode,
-                                localeIdentifier: $localeIdentifier
+                                uiLanguageRaw: $uiLanguageRaw,
+                                speechLocaleRaw: $speechLocaleRaw
                             )
                         }
                         .tabItem {
-                            Label("Remote", systemImage: "dot.radiowaves.left.and.right")
+                            Label(L("tab.remote"), systemImage: "dot.radiowaves.left.and.right")
                         }
                     }
                 }
@@ -200,7 +219,7 @@ public struct RootAdaptiveView: View {
             CallRecordingSheetView(
                 callMonitor: callMonitor,
                 recorder: recorder,
-                localeIdentifier: localeIdentifier,
+                localeIdentifier: effectiveSpeechLocale,
                 onImportedSession: { session in
                     store.add(session)
                     if session.isPasskeyProtected {
@@ -264,7 +283,7 @@ public struct RootAdaptiveView: View {
                     from: incomingURL,
                     destinationDir: recorder.audioDirectoryURL(),
                     title: nil,
-                    localeIdentifier: localeIdentifier,
+                    localeIdentifier: effectiveSpeechLocale,
                     lockWithPasskey: true
                 ) {
                     store.add(imported)
@@ -279,20 +298,57 @@ public struct RootAdaptiveView: View {
     private var liveCaptureStudioView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                // Status & posture header
+                // Status & posture header + 1-tap UI & Speech Language switchers (en / zh-TW / zh-CN / ja / ko + Auto)
                 HStack {
                     HStack(spacing: 8) {
                         Circle()
                             .fill(recorder.isRecording ? Color(red: 0.84, green: 0.23, blue: 0.18) : (server.isRunning ? Color.green : Color.secondary))
                             .frame(width: 9, height: 9)
-                        Text(recorder.isRecording ? (recorder.isPaused ? "Paused · Background Ready" : "Recording · Background Audio Active") : "Ready for Discreet Capture")
+                        Text(recorder.isRecording ? (recorder.isPaused ? L("record.paused") : L("record.active")) : L("record.ready"))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                     Spacer()
-                    Text(recorder.transcriber.supportsOnDevice ? "On-Device Speech" : localeIdentifier)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Menu {
+                        Section(L("record.speech_lang")) {
+                            ForEach(SpeechLocaleChoice.allCases) { choice in
+                                Button {
+                                    speechLocaleRaw = choice.rawValue
+                                } label: {
+                                    let suffix = choice == .auto ? " → \(effectiveSpeechLocale)" : ""
+                                    if speechChoice == choice {
+                                        Label("\(choice.displayName)\(suffix)", systemImage: "checkmark")
+                                    } else {
+                                        Text("\(choice.displayName)\(suffix)")
+                                    }
+                                }
+                            }
+                        }
+                        Section(L("record.ui_lang")) {
+                            ForEach(AppUILanguage.allCases) { lang in
+                                Button {
+                                    uiLanguageRaw = lang.rawValue
+                                } label: {
+                                    if uiLanguage == lang {
+                                        Label(lang.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(lang.displayName)
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        Label(
+                            speechChoice == .auto ? "Auto·\(effectiveSpeechLocale.prefix(2).uppercased())" : speechChoice.shortCode,
+                            systemImage: "globe"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                    }
+                    .disabled(recorder.isRecording)
                 }
 
                 // Live visual activity track
@@ -352,7 +408,7 @@ public struct RootAdaptiveView: View {
 
                 // Live On-Device Transcript Preview
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Live Transcript")
+                    Text(L("record.live_transcript"))
                         .font(.headline)
                     if recorder.transcriber.livePartialText.isEmpty && recorder.liveSegments.isEmpty {
                         Text("Speech segments appear here in real time while audio is recorded safely in the background or dark screen.")
@@ -379,10 +435,10 @@ public struct RootAdaptiveView: View {
                     }
                 }
 
-                // Capture Audio Profile (Voice Isolation / Standard / Spatial Audio) + AirPods System Mic Mode + Geotagging
+                // Capture Audio Profile (Voice Isolation / Standard / Spatial Audio) + AirPods System Mic Mode + Geotagging + Sleep Monitor
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Label("Audio Mode", systemImage: "waveform.badge.mic")
+                        Label(L("record.audio_mode"), systemImage: "waveform.badge.mic")
                             .font(.subheadline.weight(.semibold))
                         Spacer()
                         Button {
@@ -421,7 +477,7 @@ public struct RootAdaptiveView: View {
                             Image(systemName: "mappin.and.ellipse")
                                 .foregroundStyle(.tint)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text("Tag Recording Location")
+                                Text(L("record.tag_location"))
                                     .font(.subheadline.weight(.medium))
                                 Text(locationService.isGeotaggingEnabled ? locationService.statusLabel : "Location metadata disabled")
                                     .font(.caption)
@@ -444,7 +500,7 @@ public struct RootAdaptiveView: View {
                                     recorder.pauseRecording()
                                 }
                             } label: {
-                                Label(recorder.isPaused ? "Resume" : "Pause", systemImage: recorder.isPaused ? "play.fill" : "pause.fill")
+                                Label(recorder.isPaused ? L("record.resume") : L("record.pause"), systemImage: recorder.isPaused ? "play.fill" : "pause.fill")
                                     .frame(maxWidth: .infinity, minHeight: 44)
                             }
                             .buttonStyle(.bordered)
@@ -452,7 +508,7 @@ public struct RootAdaptiveView: View {
                             Button {
                                 _ = recorder.addLiveBookmark()
                             } label: {
-                                Label("Bookmark", systemImage: "bookmark.fill")
+                                Label(L("record.bookmark"), systemImage: "bookmark.fill")
                                     .frame(maxWidth: .infinity, minHeight: 44)
                             }
                             .buttonStyle(.bordered)
@@ -464,7 +520,7 @@ public struct RootAdaptiveView: View {
                             }
                             isStealthPresented = false
                         } label: {
-                            Label("Stop & Save Recording", systemImage: "stop.fill")
+                            Label(L("record.stop"), systemImage: "stop.fill")
                                 .font(.headline)
                                 .frame(maxWidth: .infinity, minHeight: 50)
                         }
@@ -475,7 +531,7 @@ public struct RootAdaptiveView: View {
                                 await startRecordingWithLocation()
                             }
                         } label: {
-                            Label("Start Recording", systemImage: "record.circle")
+                            Label(L("record.start"), systemImage: "record.circle")
                                 .font(.headline)
                                 .frame(maxWidth: .infinity, minHeight: 50)
                         }
@@ -492,7 +548,7 @@ public struct RootAdaptiveView: View {
                             server.broadcastSnapshot()
                         }
                     } label: {
-                        Label(recorder.isRecording ? "Enter Dark-Screen Stealth" : "Record in Dark-Screen Stealth", systemImage: "moon.fill")
+                        Label(recorder.isRecording ? L("record.stealth.enter") : L("record.stealth.start"), systemImage: "moon.fill")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity, minHeight: 48)
                     }
@@ -500,7 +556,7 @@ public struct RootAdaptiveView: View {
                     Button {
                         showCallSheet = true
                     } label: {
-                        Label("Phone Call Import / Speakerphone Mode", systemImage: "phone.badge.waveform.fill")
+                        Label(L("record.call"), systemImage: "phone.badge.waveform.fill")
                             .font(.subheadline.weight(.medium))
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
@@ -521,7 +577,7 @@ public struct RootAdaptiveView: View {
     ) async {
         await recorder.startRecording(
             title: title,
-            localeIdentifier: localeIdentifier,
+            localeIdentifier: effectiveSpeechLocale,
             sourceKind: sourceKind,
             lockWithPasskey: lockWithPasskey,
             location: locationService.isGeotaggingEnabled ? locationService.latestLocation : nil
@@ -740,7 +796,7 @@ public struct RootAdaptiveView: View {
                 playbackTime: recorder.playbackTime,
                 isPlaying: recorder.isPlaying,
                 livePartialTranscript: recorder.transcriber.livePartialText,
-                localeIdentifier: localeIdentifier,
+                localeIdentifier: effectiveSpeechLocale,
                 audioCaptureMode: recorder.captureMode,
                 lanAddress: server.lanAddress,
                 lanPort: Int(server.port),
@@ -750,6 +806,12 @@ public struct RootAdaptiveView: View {
 
         server.isSessionLockedProvider = { session in
             passkeyManager.isLocked(session)
+        }
+
+        server.onAuthorizePasskeyPairing = { clientLabel in
+            await passkeyManager.authorize(
+                reason: "Approve Webapp Remote (\(clientLabel)) to connect to ReVox"
+            )
         }
 
         server.onSetPasskeyProtection = { sessionId, enabled in
@@ -789,8 +851,10 @@ public struct RootAdaptiveView: View {
         }
 
         server.onStartRecording = { title, locale, stealth in
-            let loc = locale ?? localeIdentifier
-            await recorder.startRecording(title: title, localeIdentifier: loc)
+            if let loc = locale, !loc.isEmpty, SpeechLocaleChoice(rawValue: loc) != nil {
+                speechLocaleRaw = loc
+            }
+            await startRecordingWithLocation(title: title)
             if stealth == true {
                 isStealthPresented = true
             }

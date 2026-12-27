@@ -1,12 +1,15 @@
 import * as React from "react"
 import {
   ActivityIcon,
+  AlertTriangleIcon,
+  BedDoubleIcon,
   BookmarkIcon,
   CheckIcon,
   CopyIcon,
   CpuIcon,
   ExternalLinkIcon,
   EyeOffIcon,
+  KeyRoundIcon,
   LockIcon,
   MapPinIcon,
   PencilIcon,
@@ -30,6 +33,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Separator } from "@/components/ui/separator"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { type AppUILanguage, t } from "@/lib/i18n"
 import {
   buildOpenStreetMapUrl,
   searchPlaces,
@@ -48,12 +52,17 @@ import type {
   McpToolLogEntry,
   PlaceCluster,
   RecordingSession,
+  SleepBreathingSummary,
   VoicePerson,
 } from "@/types/revox"
 
 interface RemoteInspectorProps {
+  uiLanguage: AppUILanguage
   spikes: ActivitySpike[]
   bookmarks: BookmarkMarker[]
+  sleepReport?: SleepBreathingSummary | null
+  isScanningSleep?: boolean
+  onScanSleep?: () => void
   people: VoicePerson[]
   places: PlaceCluster[]
   sessions: RecordingSession[]
@@ -70,10 +79,10 @@ interface RemoteInspectorProps {
   onSelectFilterPerson: (personId: string | null) => void
   onSelectFilterPlace: (placeId: string | null) => void
   onRenamePerson: (personId: string, newName: string) => void
-  onOpenPersonRecording: (sessionId: string, firstTimestamp: number) => void
+  onOpenRecording: (sessionId: string, firstTimestamp: number) => void
   onLanUrlChange: (value: string) => void
   onLanPinChange: (value: string) => void
-  onConnectLan: () => void
+  onConnectLan: (mode?: "passkey" | "pin") => void
   onDisconnectLan: () => void
   onToggleStealth: (enabled: boolean) => void
   onSeek: (seconds: number) => void
@@ -84,8 +93,12 @@ const AI_PROXY_ADD_CMD = `npx ai-proxy add ${MCP_PAGE_URL} --name revox`
 const AI_PROXY_DASHBOARD_URL = `https://yongjhih.github.io/ai-proxy/dashboard#add-url=${encodeURIComponent(MCP_PAGE_URL)}`
 
 export function RemoteInspector({
+  uiLanguage,
   spikes,
   bookmarks,
+  sleepReport,
+  isScanningSleep = false,
+  onScanSleep,
   people,
   places,
   sessions,
@@ -102,7 +115,7 @@ export function RemoteInspector({
   onSelectFilterPerson,
   onSelectFilterPlace,
   onRenamePerson,
-  onOpenPersonRecording,
+  onOpenRecording,
   onLanUrlChange,
   onLanPinChange,
   onConnectLan,
@@ -111,6 +124,7 @@ export function RemoteInspector({
   onSeek,
 }: RemoteInspectorProps) {
   const [copiedCmd, setCopiedCmd] = React.useState(false)
+  const [showOptionalPin, setShowOptionalPin] = React.useState(false)
   const [peopleQuery, setPeopleQuery] = React.useState("")
   const [placesQuery, setPlacesQuery] = React.useState("")
   const [editingPersonId, setEditingPersonId] = React.useState<string | null>(
@@ -146,25 +160,35 @@ export function RemoteInspector({
       <Tabs defaultValue="peaks" className="flex min-h-0 flex-1 flex-col">
         <div className="border-b px-2 py-3">
           <TabsList className="w-full">
-            <TabsTrigger value="peaks" className="flex-1 px-1.5 text-xs">
+            <TabsTrigger value="peaks" className="flex-1 px-1 text-xs">
               <ActivityIcon />
-              <span className="sr-only sm:not-sr-only">Peaks</span>
+              <span className="sr-only sm:not-sr-only">
+                {t("tabs.peaks", uiLanguage)}
+              </span>
             </TabsTrigger>
-            <TabsTrigger value="people" className="flex-1 px-1.5 text-xs">
+            <TabsTrigger value="people" className="flex-1 px-1 text-xs">
               <UsersIcon />
-              <span className="sr-only sm:not-sr-only">People</span>
+              <span className="sr-only sm:not-sr-only">
+                {t("tabs.people", uiLanguage)}
+              </span>
             </TabsTrigger>
-            <TabsTrigger value="places" className="flex-1 px-1.5 text-xs">
+            <TabsTrigger value="places" className="flex-1 px-1 text-xs">
               <MapPinIcon />
-              <span className="sr-only sm:not-sr-only">Places</span>
+              <span className="sr-only sm:not-sr-only">
+                {t("tabs.places", uiLanguage)}
+              </span>
             </TabsTrigger>
-            <TabsTrigger value="remote" className="flex-1 px-1.5 text-xs">
+            <TabsTrigger value="remote" className="flex-1 px-1 text-xs">
               <RadioIcon />
-              <span className="sr-only sm:not-sr-only">LAN</span>
+              <span className="sr-only sm:not-sr-only">
+                {t("tabs.lan", uiLanguage)}
+              </span>
             </TabsTrigger>
-            <TabsTrigger value="mcp" className="flex-1 px-1.5 text-xs">
+            <TabsTrigger value="mcp" className="flex-1 px-1 text-xs">
               <CpuIcon />
-              <span className="sr-only sm:not-sr-only">MCP</span>
+              <span className="sr-only sm:not-sr-only">
+                {t("tabs.mcp", uiLanguage)}
+              </span>
             </TabsTrigger>
           </TabsList>
         </div>
@@ -206,6 +230,106 @@ export function RemoteInspector({
                     </button>
                   ))}
                 </div>
+              </div>
+
+              <Separator />
+
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                    <BedDoubleIcon className="size-3.5 text-primary" />
+                    {t("sleep.title", uiLanguage)}
+                  </h3>
+                  {onScanSleep ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={onScanSleep}
+                      disabled={isScanningSleep}
+                    >
+                      {isScanningSleep
+                        ? t("sleep.scanning", uiLanguage)
+                        : sleepReport
+                          ? t("sleep.rescan", uiLanguage)
+                          : t("sleep.scan", uiLanguage)}
+                    </Button>
+                  ) : null}
+                </div>
+
+                {!sleepReport ? (
+                  <p className="text-xs text-muted-foreground">
+                    {t("sleep.prompt", uiLanguage)}
+                  </p>
+                ) : sleepReport.snoreEvents.length === 0 &&
+                  sleepReport.breathingPauses.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    {t("sleep.none", uiLanguage)}
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="rounded-md border bg-card px-2.5 py-2">
+                        <div className="text-[10px] text-muted-foreground">
+                          {t("sleep.snores", uiLanguage)}
+                        </div>
+                        <div className="tabular-tc text-xs font-semibold text-foreground">
+                          {sleepReport.snoreEvents.length} (
+                          {Math.round(sleepReport.totalSnoreSeconds)}s)
+                        </div>
+                      </div>
+                      <div className="rounded-md border bg-card px-2.5 py-2">
+                        <div className="text-[10px] text-muted-foreground">
+                          {t("sleep.pauses", uiLanguage)}
+                        </div>
+                        <div className="tabular-tc text-xs font-semibold text-primary">
+                          {sleepReport.breathingPauses.length}
+                          {sleepReport.longestPauseSeconds > 0
+                            ? ` (max ${sleepReport.longestPauseSeconds}s)`
+                            : ""}
+                        </div>
+                      </div>
+                    </div>
+
+                    {sleepReport.breathingPauses.map((pause) => (
+                      <button
+                        key={pause.id}
+                        type="button"
+                        onClick={() => onSeek(Math.max(0, pause.startTime - 2))}
+                        className="flex items-center justify-between gap-2 rounded-md border border-primary/40 bg-card px-3 py-2 text-left text-xs transition-colors hover:bg-accent"
+                      >
+                        <span className="flex items-center gap-2 truncate font-medium text-foreground">
+                          <AlertTriangleIcon className="size-3.5 shrink-0 text-primary" />
+                          <span className="truncate">
+                            {pause.followedByRecoveryGasp
+                              ? `Pause ${pause.durationSeconds}s + Gasp`
+                              : `Pause ${pause.durationSeconds}s`}
+                          </span>
+                        </span>
+                        <span className="tabular-tc shrink-0 text-muted-foreground">
+                          {formatTimecode(pause.startTime)}–
+                          {formatTimecode(pause.endTime)}
+                        </span>
+                      </button>
+                    ))}
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {sleepReport.snoreEvents.slice(0, 12).map((sn) => (
+                        <button
+                          key={sn.id}
+                          type="button"
+                          onClick={() => onSeek(sn.startTime)}
+                          className="rounded border bg-card px-2 py-1 text-[11px] tabular-tc text-foreground hover:bg-accent"
+                        >
+                          Snore · {formatTimecode(sn.startTime)}
+                        </button>
+                      ))}
+                    </div>
+
+                    <p className="text-[10px] leading-relaxed text-muted-foreground">
+                      {t("sleep.disclaimer", uiLanguage)}
+                    </p>
+                  </div>
+                )}
               </div>
 
               <Separator />
@@ -361,7 +485,7 @@ export function RemoteInspector({
                             key={m.id}
                             type="button"
                             onClick={() =>
-                              onOpenPersonRecording(
+                              onOpenRecording(
                                 m.sessionId,
                                 m.firstTimestamp
                               )
@@ -438,7 +562,7 @@ export function RemoteInspector({
                             className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
                           >
                             <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                              <MapPinIcon className="size-3.5 shrink-0 text-speech" />
+                              <MapPinIcon className="size-3.5 shrink-0 text-primary" />
                               <span className="truncate">{place.placeName}</span>
                             </span>
                             <span className="truncate text-[11px] text-muted-foreground">
@@ -483,7 +607,7 @@ export function RemoteInspector({
                             <button
                               key={s.id}
                               type="button"
-                              onClick={() => onOpenPersonRecording(s.id, 0)}
+                              onClick={() => onOpenRecording(s.id, 0)}
                               className="flex items-center justify-between gap-2 rounded bg-secondary/70 px-2 py-1.5 text-left text-[11px] hover:bg-accent"
                             >
                               <span className="flex min-w-0 items-center gap-1.5 truncate text-foreground">
@@ -556,45 +680,72 @@ export function RemoteInspector({
                     placeholder="http://192.168.1.42:8421"
                   />
                   <FieldDescription>
-                    Shown in ReVox iOS Remote tab on iPhone, iPad, or iPhone Duo.
+                    Shown in ReVox iOS Remote tab. Authorize with Passkey — no
+                    PIN needed.
                   </FieldDescription>
                 </Field>
 
-                <Field>
-                  <FieldLabel htmlFor="lan-pin">
-                    Optional Pairing PIN
-                  </FieldLabel>
-                  <Input
-                    id="lan-pin"
-                    type="password"
-                    value={lanPin}
-                    onChange={(e) => onLanPinChange(e.target.value)}
-                    placeholder="4-digit PIN (if enabled)"
-                  />
-                </Field>
+                {showOptionalPin ? (
+                  <Field>
+                    <FieldLabel htmlFor="lan-pin">
+                      Optional 4-Digit PIN Fallback
+                    </FieldLabel>
+                    <Input
+                      id="lan-pin"
+                      type="password"
+                      value={lanPin}
+                      onChange={(e) => onLanPinChange(e.target.value)}
+                      placeholder="Only needed if PIN fallback is enabled"
+                    />
+                  </Field>
+                ) : null}
               </FieldGroup>
 
-              <div className="flex gap-2">
+              <div className="flex flex-col gap-2">
                 {connectionMode === "lan" ? (
                   <Button
                     variant="outline"
                     size="sm"
-                    className="flex-1"
+                    className="w-full"
                     onClick={onDisconnectLan}
                   >
-                    Disconnect LAN
+                    {t("lan.disconnect", uiLanguage)}
                   </Button>
                 ) : (
-                  <Button
-                    size="sm"
-                    className="flex-1"
-                    onClick={onConnectLan}
-                    disabled={connectionMode === "connecting"}
-                  >
-                    {connectionMode === "connecting"
-                      ? "Connecting..."
-                      : "Connect iOS Device"}
-                  </Button>
+                  <>
+                    <Button
+                      size="sm"
+                      className="w-full"
+                      onClick={() => onConnectLan("passkey")}
+                      disabled={connectionMode === "connecting"}
+                    >
+                      <KeyRoundIcon data-icon="inline-start" />
+                      {connectionMode === "connecting"
+                        ? "Authorizing Passkey..."
+                        : t("lan.connect_passkey", uiLanguage)}
+                    </Button>
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowOptionalPin((v) => !v)}
+                        className="text-[11px] font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                      >
+                        {showOptionalPin
+                          ? "Hide optional PIN"
+                          : "Use PIN instead (Optional)"}
+                      </button>
+                      {showOptionalPin && lanPin.trim() ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          onClick={() => onConnectLan("pin")}
+                          disabled={connectionMode === "connecting"}
+                        >
+                          Connect with PIN
+                        </Button>
+                      ) : null}
+                    </div>
+                  </>
                 )}
               </div>
 
@@ -652,7 +803,7 @@ export function RemoteInspector({
                   <span className="text-xs font-semibold text-foreground">
                     MCP Pages Endpoint
                   </span>
-                  <Badge variant="secondary">13 WebMCP tools</Badge>
+                  <Badge variant="secondary">14 WebMCP tools</Badge>
                 </div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   Open the static MCP Page alongside your local AI assistant via{" "}

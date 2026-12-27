@@ -61,4 +61,42 @@ describe("ReVoxLanClient", () => {
 
     await expect(client.sendCommand("/api/fail")).rejects.toThrow("HTTP 401")
   })
+
+  it("pairs with Passkey without PIN and uses the ephemeral session token", async () => {
+    const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const target = String(url)
+      if (target.endsWith("/api/pair/passkey")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            token: "ephemeral-passkey-token-xyz",
+            authMethod: "passkey",
+            deviceName: "Andrew's iPhone 15 Pro",
+          }),
+          { status: 200 }
+        )
+      }
+      expect((init?.headers as Record<string, string>)["X-ReVox-Token"]).toBe(
+        "ephemeral-passkey-token-xyz"
+      )
+      return new Response(
+        JSON.stringify({
+          deviceName: "Andrew's iPhone 15 Pro",
+          isRecording: false,
+        }),
+        { status: 200 }
+      )
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    const client = new ReVoxLanClient({
+      baseUrl: "http://192.168.1.42:8421",
+    })
+    const pair = await client.pairWithPasskey("ReVox Studio", "cred-123")
+    expect(pair.ok).toBe(true)
+    expect(pair.token).toBe("ephemeral-passkey-token-xyz")
+
+    const status = await client.fetchStatus()
+    expect(status.deviceName).toBe("Andrew's iPhone 15 Pro")
+  })
 })

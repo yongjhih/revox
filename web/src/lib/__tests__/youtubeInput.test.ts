@@ -43,18 +43,25 @@ describe("youtubeInput", () => {
     )
     expect(inline.length).toBe(6)
     expect(inline[0]).toMatchObject({
-      startTime: 8,
-      speakerId: "A",
-      kind: "speech",
-    })
-    expect(inline[1]).toMatchObject({
-      startTime: 34,
+      startTime: 0,
       kind: "motion",
     })
-    expect(inline[2]).toMatchObject({
-      startTime: 42,
-      speakerId: "B",
+    expect(inline[1]).toMatchObject({
+      startTime: 1,
+      speakerLabel: "Woman",
       voiceEstimate: "female",
+      kind: "speech",
+    })
+    expect(inline[2]).toMatchObject({
+      startTime: 3,
+      speakerLabel: "Man",
+      voiceEstimate: "male",
+      kind: "speech",
+    })
+    expect(inline[3]).toMatchObject({
+      startTime: 107,
+      speakerLabel: "Sundar Pichai",
+      kind: "speech",
     })
 
     const srt = parseTimedTranscriptText(`1

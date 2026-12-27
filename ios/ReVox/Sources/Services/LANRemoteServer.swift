@@ -10,6 +10,8 @@ public final class LANRemoteServer: ObservableObject {
     @Published public private(set) var lanAddress: String = "127.0.0.1"
     @Published public private(set) var port: UInt16 = 8421
     @Published public private(set) var connectedWebSocketCount: Int = 0
+    @Published public private(set) var pairedRemoteCount: Int = 0
+    @Published public var requirePasskeyApproval: Bool = true
     @Published public var requirePin: Bool = false
     @Published public var pairingPin: String = String(format: "%04d", Int.random(in: 1000...9999))
     @Published public private(set) var lastEvent: String = "Server idle"
@@ -17,12 +19,14 @@ public final class LANRemoteServer: ObservableObject {
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "revox.lan.server", qos: .utility)
     private var wsClients: [ObjectIdentifier: NWConnection] = [:]
+    private var authorizedSessionTokens: Set<String> = []
 
     public var snapshotProvider: (() -> RecorderStateSnapshot)?
     public var sessionsProvider: (() -> [RecordingSession])?
     public var peopleProvider: (() -> [VoicePerson])?
     public var placesProvider: (() -> [PlaceCluster])?
     public var searchProvider: ((String) -> [[String: Any]])?
+    public var onAuthorizePasskeyPairing: ((String) async -> Bool)?
     public var onRenamePerson: ((String, String) -> Void)?
     public var onStartRecording: ((String?, String?, Bool?) async -> Void)?
     public var onStopRecording: (() -> RecordingSession?)?
@@ -82,6 +86,17 @@ public final class LANRemoteServer: ObservableObject {
         }
     }
 
+    public func revokePairedRemotes() {
+        authorizedSessionTokens.removeAll()
+        pairedRemoteCount = 0
+        for (_, conn) in wsClients {
+            conn.cancel()
+        }
+        wsClients.removeAll()
+        connectedWebSocketCount = 0
+        lastEvent = "Revoked all paired remotes"
+    }
+
     public func stop() {
         listener?.cancel()
         listener = nil
@@ -89,6 +104,8 @@ public final class LANRemoteServer: ObservableObject {
             conn.cancel()
         }
         wsClients.removeAll()
+        authorizedSessionTokens.removeAll()
+        pairedRemoteCount = 0
         connectedWebSocketCount = 0
         isRunning = false
         lastEvent = "LAN server stopped"
@@ -166,24 +183,100 @@ public final class LANRemoteServer: ObservableObject {
             return
         }
 
-        // WebSocket upgrade at /ws
+        let jsonBody = (try? JSONSerialization.jsonObject(with: Data(bodyString.utf8))) as? [String: Any] ?? [:]
+
+        // Discovery & Passkey pairing endpoints do not require an existing session token
+        if method == "GET", path == "/api/pair/info" {
+            let info: [String: Any] = [
+                "deviceName": UIDevice.current.name,
+                "requiresPasskey": requirePasskeyApproval,
+                "requiresPin": requirePin
+            ]
+            let data = (try? JSONSerialization.data(withJSONObject: info)) ?? Data("{}".utf8)
+            sendHTTP(connection: connection, status: "200 OK", body: data)
+            return
+        }
+
+        if method == "POST", path == "/api/pair/passkey" {
+            let clientLabel = (jsonBody["clientLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = (clientLabel?.isEmpty == false) ? clientLabel! : "ReVox Webapp Remote"
+
+            // Security fix: if Passkey approval is disabled while PIN-only mode is active,
+            // never mint an unauthenticated session token!
+            if !requirePasskeyApproval && requirePin {
+                sendHTTP(
+                    connection: connection,
+                    status: "403 Forbidden",
+                    body: Data("{\"ok\":false,\"error\":\"Passkey pairing is disabled on iOS while PIN-only mode is active.\"}".utf8)
+                )
+                return
+            }
+
+            if requirePasskeyApproval {
+                let approved = await onAuthorizePasskeyPairing?(label) ?? false
+                guard approved else {
+                    lastEvent = "Denied Passkey pairing for \(label)"
+                    sendHTTP(
+                        connection: connection,
+                        status: "403 Forbidden",
+                        body: Data("{\"ok\":false,\"error\":\"Passkey authorization was declined on iOS device.\"}".utf8)
+                    )
+                    return
+                }
+            }
+
+            let sessionToken = Self.generateSessionToken()
+            authorizedSessionTokens.insert(sessionToken)
+            pairedRemoteCount = authorizedSessionTokens.count
+            lastEvent = "Authorized \(label) via Passkey"
+            let payload: [String: Any] = [
+                "ok": true,
+                "token": sessionToken,
+                "authMethod": "passkey",
+                "deviceName": UIDevice.current.name
+            ]
+            let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"ok\":true}".utf8)
+            sendHTTP(connection: connection, status: "200 OK", body: data)
+            return
+        }
+
+        // Extract presented token from header or query string (?token=...)
+        let providedToken = Self.extractAuthToken(headers: headers, query: query)
+        let isAuthorized: Bool
+        if !requirePasskeyApproval && !requirePin {
+            isAuthorized = true
+        } else if !providedToken.isEmpty && authorizedSessionTokens.contains(providedToken) {
+            isAuthorized = true
+        } else if requirePin && !providedToken.isEmpty && providedToken == pairingPin {
+            isAuthorized = true
+        } else {
+            isAuthorized = false
+        }
+
+        // WebSocket upgrade at /ws (enforces the same Passkey / optional PIN check)
         if path == "/ws",
            headers["upgrade"]?.lowercased() == "websocket",
            let wsKey = headers["sec-websocket-key"] {
+            if !isAuthorized {
+                sendHTTP(connection: connection, status: "401 Unauthorized", body: Data("{\"error\":\"Passkey authorization required\",\"requiresPasskey\":true}".utf8))
+                return
+            }
             upgradeToWebSocket(connection: connection, key: wsKey)
             return
         }
 
-        // Optional PIN check for HTTP API routes
-        if requirePin {
-            let provided = headers["x-revox-token"] ?? ""
-            if provided != pairingPin {
-                sendHTTP(connection: connection, status: "401 Unauthorized", body: Data("{\"error\":\"Invalid X-ReVox-Token PIN\"}".utf8))
-                return
-            }
+        if !isAuthorized {
+            let errPayload: [String: Any] = [
+                "error": requirePasskeyApproval
+                    ? "Passkey authorization required. Pair via /api/pair/passkey without needing a PIN."
+                    : "Invalid X-ReVox-Token PIN",
+                "requiresPasskey": requirePasskeyApproval,
+                "requiresPin": requirePin
+            ]
+            let data = (try? JSONSerialization.data(withJSONObject: errPayload)) ?? Data("{\"error\":\"Unauthorized\"}".utf8)
+            sendHTTP(connection: connection, status: "401 Unauthorized", body: data)
+            return
         }
-
-        let jsonBody = (try? JSONSerialization.jsonObject(with: Data(bodyString.utf8))) as? [String: Any] ?? [:]
 
         switch (method, path) {
         case ("GET", "/api/status"):
@@ -356,7 +449,7 @@ public final class LANRemoteServer: ObservableObject {
         header += "Content-Length: \(body.count)\r\n"
         header += "Access-Control-Allow-Origin: *\r\n"
         header += "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-        header += "Access-Control-Allow-Headers: Content-Type, X-ReVox-Token\r\n"
+        header += "Access-Control-Allow-Headers: Content-Type, X-ReVox-Token, Authorization\r\n"
         header += "Connection: close\r\n\r\n"
 
         var payload = Data(header.utf8)
@@ -382,6 +475,28 @@ public final class LANRemoteServer: ObservableObject {
         }
         frame.append(payload)
         return frame
+    }
+
+    private static func generateSessionToken() -> String {
+        let key = SymmetricKey(size: .bits256)
+        let data = key.withUnsafeBytes { Data($0) }
+        return data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    private static func extractAuthToken(headers: [String: String], query: String) -> String {
+        if let token = headers["x-revox-token"], !token.isEmpty {
+            return token
+        }
+        if let auth = headers["authorization"], auth.lowercased().hasPrefix("bearer ") {
+            return String(auth.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+        }
+        if let qToken = queryValue(named: "token", from: query), !qToken.isEmpty {
+            return qToken
+        }
+        return ""
     }
 
     private static func queryValue(named name: String, from query: String) -> String? {

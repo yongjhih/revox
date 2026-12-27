@@ -27,17 +27,17 @@ export interface YouTubePreset {
 export const YOUTUBE_TEST_PRESETS: YouTubePreset[] = [
   {
     id: "yt-google-io",
-    label: "Keynote Demo — Multi-Speaker Tech Talk",
-    url: "https://www.youtube.com/watch?v=XEzRZ35urlk",
-    title: "Google Keynote Audio Test (YouTube)",
+    label: "Google Keynote (Google I/O '24) — Real Excerpt",
+    url: "https://www.youtube.com/watch?v=XEzRZ35urlk&t=107s",
+    title: "Google Keynote (Google I/O ‘24)",
     channel: "Google",
-    duration: 180,
-    sampleTranscript: `0:08 Speaker A: Welcome everyone to today's product architecture walkthrough. Let's look at how on-device audio transcription stays fast even completely offline.
-0:34 [Applause and stage movement]
-0:42 Speaker B: When you scrub across a long keynote or meeting, seeing exactly where active speech starts makes jumping to key answers instant.
-1:18 Speaker A: We also track speaker transitions automatically so Speaker A, Speaker B, and Speaker C are separated clearly across sessions.
-1:52 [Audience laughter and chair noise]
-2:05 Speaker C: And with MCP Pages, your local assistant can search transcripts and jump right to the matching timestamp in the YouTube test session.`,
+    duration: 240,
+    sampleTranscript: `0:00 [Cheers and Applause]
+0:01 >>WOMAN: Google's ambitions in artificial intelligence.
+0:03 >>MAN: Google launches Gemini, the generative AI. And it's completely changing the way we work.
+1:47 >>SUNDAR PICHAI: Hi, everyone. Good morning. Welcome to Google I/O. It's great to have all of you with us.
+2:00 >>SUNDAR PICHAI: We have a few thousand developers with us here today at Shoreline. Millions more are joining virtually around the world. Thanks to everyone for being here.
+2:18 [Cheers and Applause]`,
   },
   {
     id: "yt-ted-talk",
@@ -89,11 +89,23 @@ function parseTimeToken(raw: string): number {
   return parts[0] ?? 0
 }
 
+export function decodeCaptionText(raw: string): string {
+  return raw
+    .replace(/<[^>]+>/g, "")
+    .replace(/&gt;/g, ">")
+    .replace(/&lt;/g, "<")
+    .replace(/&amp;/g, "&")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
 export function parseYouTubeUrl(rawInput: string): ParsedYouTubeUrl | null {
   const trimmed = rawInput.trim()
   if (!trimmed) return null
 
-  // Allow pasting bare 11-char video ID directly
   if (/^[A-Za-z0-9_-]{11}$/.test(trimmed)) {
     return {
       videoId: trimmed,
@@ -177,7 +189,8 @@ interface RawTimedLine {
 }
 
 /**
- * Parses YouTube "Show transcript" lines ("0:12 Hello"), SRT, or WebVTT subtitles into timed segments.
+ * Parses YouTube "Show transcript", SRT, or real WebVTT subtitles (including HTML entities and `>>SUNDAR PICHAI:` cues)
+ * and merges fragmented 2-second caption cues into clean readable sentences.
  */
 export function parseTimedTranscriptText(raw: string): TranscriptSegment[] {
   const cleaned = raw.replace(/\r\n/g, "\n").trim()
@@ -186,17 +199,24 @@ export function parseTimedTranscriptText(raw: string): TranscriptSegment[] {
   const lines = cleaned.split("\n")
   const items: RawTimedLine[] = []
 
-  // Pattern 1: SRT / VTT cue range: "00:00:10,500 --> 00:00:15,200"
   const rangeRegex =
     /^(\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)\s*-->\s*(\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)/
-  // Pattern 2: Inline timestamp: "0:12 Speaker A: text" or "[01:24] text"
   const inlineRegex = /^\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?\s+(.*)$/
-  // Pattern 3: Standalone timestamp line (YouTube copy-paste puts timestamp on its own line)
   const standaloneRegex = /^\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?$/
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i].trim()
-    if (!line || line === "WEBVTT" || /^\d+$/.test(line)) continue
+    if (
+      !line ||
+      line === "WEBVTT" ||
+      line.startsWith("Kind:") ||
+      line.startsWith("Language:") ||
+      line.startsWith("NOTE") ||
+      line.startsWith("STYLE") ||
+      /^\d+$/.test(line)
+    ) {
+      continue
+    }
 
     const rangeMatch = line.match(rangeRegex)
     if (rangeMatch) {
@@ -207,24 +227,24 @@ export function parseTimedTranscriptText(raw: string): TranscriptSegment[] {
         i += 1
         bodyLines.push(lines[i].trim())
       }
-      const text = bodyLines.join(" ").trim()
+      const text = decodeCaptionText(bodyLines.join(" "))
       if (text) items.push({ startTime, endTime, text })
       continue
     }
 
     const inlineMatch = line.match(inlineRegex)
     if (inlineMatch) {
-      items.push({
-        startTime: parseTimeToken(inlineMatch[1]),
-        text: inlineMatch[2].trim(),
-      })
+      const text = decodeCaptionText(inlineMatch[2])
+      if (text) {
+        items.push({ startTime: parseTimeToken(inlineMatch[1]), text })
+      }
       continue
     }
 
     const soloMatch = line.match(standaloneRegex)
     if (soloMatch && i + 1 < lines.length) {
       const startTime = parseTimeToken(soloMatch[1])
-      const nextLine = lines[i + 1].trim()
+      const nextLine = decodeCaptionText(lines[i + 1])
       if (nextLine && !standaloneRegex.test(nextLine)) {
         i += 1
         items.push({ startTime, text: nextLine })
@@ -242,21 +262,122 @@ export function parseTimedTranscriptText(raw: string): TranscriptSegment[] {
     D: { estimate: "female", pitchHz: 204 },
   }
 
-  return items.map((item, idx) => {
-    const nextStart = items[idx + 1]?.startTime
+  type SpeakerMeta = {
+    id: string
+    label: string
+    estimate: VoiceGenderEstimate
+    pitchHz: number
+  }
+  const namedSpeakers = new Map<string, SpeakerMeta>()
+  let nextIdx = 0
+  let activeSpeaker: SpeakerMeta = {
+    id: "A",
+    label: "Speaker A",
+    estimate: "male",
+    pitchHz: 124,
+  }
+
+  const resolveSpeaker = (rawName: string): SpeakerMeta => {
+    const trimmed = rawName.trim()
+    const key = trimmed.toLowerCase()
+    const existing = namedSpeakers.get(key)
+    if (existing) return existing
+
+    const stdMatch = trimmed.match(/^Speaker\s+([A-Z])$/i)
+    if (stdMatch) {
+      const id = stdMatch[1].toUpperCase()
+      const def = speakerPitchDefaults[id] ?? {
+        estimate: "neutral" as const,
+        pitchHz: 172,
+      }
+      const meta: SpeakerMeta = {
+        id,
+        label: `Speaker ${id}`,
+        estimate: def.estimate,
+        pitchHz: def.pitchHz,
+      }
+      namedSpeakers.set(key, meta)
+      return meta
+    }
+
+    const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    const id = nextIdx < letters.length ? letters[nextIdx] : `S${nextIdx + 1}`
+    nextIdx += 1
+    const label =
+      trimmed === trimmed.toUpperCase()
+        ? trimmed
+            .toLowerCase()
+            .replace(/\b\w/g, (ch) => ch.toUpperCase())
+        : trimmed
+    let estimate: VoiceGenderEstimate
+    let pitchHz: number
+    if (key.includes("woman") || key.includes("female")) {
+      estimate = "female"
+      pitchHz = 216
+    } else if (
+      key.includes("man") ||
+      key.includes("male") ||
+      key.includes("sundar")
+    ) {
+      estimate = "male"
+      pitchHz = 124
+    } else {
+      const def = speakerPitchDefaults[id] ?? {
+        estimate: "neutral" as const,
+        pitchHz: 172,
+      }
+      estimate = def.estimate
+      pitchHz = def.pitchHz
+    }
+    const meta: SpeakerMeta = { id, label, estimate, pitchHz }
+    namedSpeakers.set(key, meta)
+    return meta
+  }
+
+  const expanded: Array<{
+    startTime: number
+    endTime?: number
+    text: string
+    hadChevron: boolean
+  }> = []
+  for (const item of items) {
+    const chunks = item.text.split(">>")
+    if (chunks.length <= 1) {
+      expanded.push({ ...item, hadChevron: false })
+    } else {
+      for (let c = 0; c < chunks.length; c += 1) {
+        const trimmed = chunks[c].trim()
+        if (!trimmed) continue
+        expanded.push({
+          startTime: item.startTime,
+          endTime: item.endTime,
+          text: trimmed,
+          hadChevron: c > 0,
+        })
+      }
+    }
+  }
+
+  const parsed: TranscriptSegment[] = []
+
+  for (let idx = 0; idx < expanded.length; idx += 1) {
+    const item = expanded[idx]
+    const nextStart = expanded[idx + 1]?.startTime
     const endTime =
       item.endTime ??
-      (nextStart && nextStart > item.startTime + 1
-        ? Math.min(nextStart - 0.3, item.startTime + 22)
-        : item.startTime + 10)
+      (nextStart && nextStart > item.startTime + 0.8
+        ? Math.min(nextStart - 0.1, item.startTime + 18)
+        : item.startTime + 8)
 
-    const isAmbient = /^\[.+\]$/.test(item.text)
-    if (isAmbient) {
-      return {
-        id: `yt-seg-${idx}`,
+    let body = item.text
+    let speakerChanged = item.hadChevron
+
+    if (/^\[.+\]\.?$/.test(body)) {
+      parsed.push({
+        id: `yt-seg-${parsed.length}`,
         startTime: item.startTime,
-        endTime: Math.max(item.startTime + 2, endTime),
-        text: item.text,
+        endTime: Math.max(item.startTime + 1.5, endTime),
+        text: body,
         confidence: 0.85,
         speakerId: null,
         speakerLabel: "Ambient Audio",
@@ -264,31 +385,84 @@ export function parseTimedTranscriptText(raw: string): TranscriptSegment[] {
         pitchHz: null,
         kind: "motion",
         isBookmarked: false,
+      })
+      continue
+    }
+
+    const leadingBracket = body.match(/^(\[[^\]]+\])\.?\s+(.+)$/)
+    if (leadingBracket) {
+      parsed.push({
+        id: `yt-seg-${parsed.length}`,
+        startTime: item.startTime,
+        endTime: Math.max(item.startTime + 1, item.startTime + 1.5),
+        text: leadingBracket[1],
+        confidence: 0.85,
+        speakerId: null,
+        speakerLabel: "Ambient Audio",
+        voiceEstimate: null,
+        pitchHz: null,
+        kind: "motion",
+        isBookmarked: false,
+      })
+      body = leadingBracket[2].trim()
+    }
+
+    if (body.startsWith(">>")) {
+      speakerChanged = true
+      body = body.slice(2).trim()
+    }
+
+    const spkMatch = body.match(/^([^:：]{1,28})[:：]\s*(.+)$/)
+    if (spkMatch) {
+      const candidate = spkMatch[1].trim()
+      const looksLikeSpeaker =
+        candidate.split(/\s+/).length <= 4 &&
+        (speakerChanged ||
+          /^speaker\s+[A-Z]$/i.test(candidate) ||
+          candidate === candidate.toUpperCase())
+      if (looksLikeSpeaker) {
+        activeSpeaker = resolveSpeaker(candidate)
+        body = spkMatch[2].trim()
+        speakerChanged = true
       }
     }
 
-    const spkMatch = item.text.match(/^Speaker\s+([A-Z])\s*[:：-]\s*(.*)$/i)
-    const speakerId = spkMatch ? spkMatch[1].toUpperCase() : "A"
-    const text = spkMatch ? spkMatch[2].trim() : item.text
-    const defaults = speakerPitchDefaults[speakerId] ?? {
-      estimate: "neutral" as const,
-      pitchHz: 172,
+    const last = parsed[parsed.length - 1]
+    if (
+      last &&
+      last.kind === "speech" &&
+      !speakerChanged &&
+      last.speakerId === activeSpeaker.id &&
+      item.startTime - last.endTime <= 1.2
+    ) {
+      if (last.text.toLowerCase().endsWith(body.toLowerCase())) {
+        continue
+      }
+      const combinedDur = Math.max(endTime, last.endTime) - last.startTime
+      const lastEndsSentence = /[.?!。？！]$/.test(last.text)
+      if (combinedDur <= 14 && !(lastEndsSentence && combinedDur >= 5)) {
+        last.endTime = Math.max(last.endTime, endTime)
+        last.text = `${last.text} ${body}`.trim()
+        continue
+      }
     }
 
-    return {
-      id: `yt-seg-${idx}`,
+    parsed.push({
+      id: `yt-seg-${parsed.length}`,
       startTime: item.startTime,
-      endTime: Math.max(item.startTime + 2, endTime),
-      text,
-      confidence: 0.93,
-      speakerId,
-      speakerLabel: `Speaker ${speakerId}`,
-      voiceEstimate: defaults.estimate,
-      pitchHz: defaults.pitchHz,
+      endTime: Math.max(item.startTime + 1.5, endTime),
+      text: body,
+      confidence: 0.94,
+      speakerId: activeSpeaker.id,
+      speakerLabel: activeSpeaker.label,
+      voiceEstimate: activeSpeaker.estimate,
+      pitchHz: activeSpeaker.pitchHz,
       kind: "speech",
       isBookmarked: false,
-    }
-  })
+    })
+  }
+
+  return parsed
 }
 
 export function buildYouTubeTestSession(options: {
@@ -328,7 +502,6 @@ export function buildYouTubeTestSession(options: {
   )
   const duration = Math.max(options.durationSeconds ?? 0, maxEnd + 8, 60)
 
-  // Synthesize deterministic acoustic activity timeline aligned to the timed speech/motion segments
   const bucketCount = 140
   const activitySamples: ActivitySample[] = []
   for (let i = 0; i < bucketCount; i += 1) {
@@ -365,7 +538,6 @@ export function buildYouTubeTestSession(options: {
     }
   }
 
-  // Derive speaker profiles from timed segments
   const speakerMap = new Map<string, SpeakerProfile>()
   for (const seg of fallbackSegments) {
     if (seg.kind !== "speech" || !seg.speakerId) continue
@@ -391,7 +563,7 @@ export function buildYouTubeTestSession(options: {
     title: options.title,
     createdAt: new Date().toISOString(),
     duration: Math.round(duration),
-    localeIdentifier: "zh-TW",
+    localeIdentifier: "en-US",
     isSample: false,
     deviceName: options.channelName
       ? `YouTube · ${options.channelName}`

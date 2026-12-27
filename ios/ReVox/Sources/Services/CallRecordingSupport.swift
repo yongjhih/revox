@@ -71,75 +71,53 @@ public enum CallAudioAnalyzer {
         let duration = Double(totalSamples) / sampleRate
         let buckets = max(20, min(bucketCount, totalSamples / 64))
         let chunkSize = max(1, totalSamples / buckets)
+        let bucketDuration = duration / Double(max(1, buckets))
 
-        // First pass: estimate adaptive noise floor from lower-energy buckets
-        var bucketMetrics: [(time: Double, rmsDb: Double, peakDb: Double, zcr: Double, sliceStart: Int, sliceLen: Int)] = []
-        bucketMetrics.reserveCapacity(buckets)
-
+        // Pre-estimate quiet noise floor from the 15th percentile RMS so speech right at t=0 is detected immediately
+        var rmsValues: [Double] = []
+        rmsValues.reserveCapacity(buckets)
         for b in 0..<buckets {
             let start = b * chunkSize
             let end = min(totalSamples, start + chunkSize)
             let len = end - start
             guard len > 0 else { continue }
-
-            var sumSq: Double = 0
-            var peak: Float = 0
-            var zc = 0
-            var prev = samples[start]
+            var sumSq = 0.0
             for i in start..<end {
-                let v = samples[i]
-                let a = abs(v)
-                if a > peak { peak = a }
-                sumSq += Double(v * v)
-                if (v >= 0 && prev < 0) || (v < 0 && prev >= 0) { zc += 1 }
-                prev = v
+                let v = Double(samples[i])
+                sumSq += v * v
             }
-            let rms = sqrt(sumSq / Double(len))
-            let rmsDb = max(-60.0, 20.0 * log10(max(rms, 1e-6)))
-            let peakDb = max(-60.0, 20.0 * log10(max(Double(peak), 1e-6)))
-            let zcr = Double(zc) / Double(len)
-            let time = (Double(start) / sampleRate)
-            bucketMetrics.append((time, rmsDb, peakDb, zcr, start, len))
+            rmsValues.append(max(-60.0, 20.0 * log10(max(sqrt(sumSq / Double(len)), 1e-6))))
         }
+        let sortedRms = rmsValues.sorted()
+        let floorIdx = min(max(0, sortedRms.count - 1), Int(Double(sortedRms.count) * 0.15))
+        let initialFloor = sortedRms.isEmpty ? -52.0 : min(-34.0, sortedRms[floorIdx])
 
-        let sortedRms = bucketMetrics.map(\.rmsDb).sorted()
-        let floorIdx = min(sortedRms.count - 1, max(0, Int(Double(sortedRms.count) * 0.2)))
-        let noiseFloorDb = sortedRms.isEmpty ? -52.0 : min(-32.0, sortedRms[floorIdx])
-
+        let classifier = AcousticActivityClassifier(initialNoiseFloorDb: initialFloor)
         let diarizer = VoiceDiarizer()
-        let bucketDuration = duration / Double(max(1, bucketMetrics.count))
         var activitySamples: [ActivitySample] = []
-        activitySamples.reserveCapacity(bucketMetrics.count)
+        activitySamples.reserveCapacity(buckets)
 
-        for (idx, m) in bucketMetrics.enumerated() {
-            let snr = m.rmsDb - noiseFloorDb
-            let level = min(max((m.rmsDb + 60.0) / 54.0, 0.05), 1.0)
-            let kind: ActivityKind
-            if snr > 12.0 && m.zcr >= 0.01 && m.zcr <= 0.35 {
-                kind = .speech
-            } else if snr > 6.5 || (m.peakDb - m.rmsDb > 11.0 && snr > 4.5) {
-                kind = .ambientMotion
-            } else {
-                kind = .quiet
-            }
+        for b in 0..<buckets {
+            let start = b * chunkSize
+            let end = min(totalSamples, start + chunkSize)
+            guard end > start else { continue }
+            let slice = Array(samples[start..<end])
+            let decision = classifier.classify(samples: slice, sampleRate: sampleRate)
 
             var speakerId: String? = nil
-            if kind == .speech {
-                let sliceEnd = min(totalSamples, m.sliceStart + min(m.sliceLen, 2048))
-                let frame = Array(samples[m.sliceStart..<sliceEnd])
-                if let pitch = VoiceDiarizer.estimatePitchHz(samples: frame, sampleRate: sampleRate) {
-                    let spk = diarizer.observe(.init(pitchHz: pitch, brightness: m.zcr, duration: bucketDuration))
-                    speakerId = spk.id
-                }
+            if decision.kind == .speech, let pitch = decision.pitchHz {
+                let spk = diarizer.observe(.init(pitchHz: pitch, brightness: decision.zcr, duration: bucketDuration))
+                speakerId = spk.id
             }
 
+            let time = Double(start) / sampleRate
             activitySamples.append(ActivitySample(
-                id: idx,
-                time: (m.time * 100).rounded() / 100,
-                rmsDb: (m.rmsDb * 10).rounded() / 10,
-                peakDb: (m.peakDb * 10).rounded() / 10,
-                level: (level * 1000).rounded() / 1000,
-                kind: kind,
+                id: activitySamples.count,
+                time: (time * 100).rounded() / 100,
+                rmsDb: decision.rmsDb,
+                peakDb: decision.peakDb,
+                level: decision.level,
+                kind: decision.kind,
                 speakerId: speakerId
             ))
         }
@@ -223,74 +201,15 @@ public enum CallAudioAnalyzer {
         samples: [ActivitySample],
         speakers: [SpeakerProfile]
     ) async -> [TranscriptSegment] {
-        guard SFSpeechRecognizer.authorizationStatus() == .authorized,
-              let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)),
-              recognizer.isAvailable else {
-            return buildAcousticPlaceholderSegments(samples: samples, speakers: speakers)
-        }
-
-        let request = SFSpeechURLRecognitionRequest(url: fileURL)
-        request.addsPunctuation = true
-        if recognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = true
-        }
-
-        let resultText: [TranscriptSegment] = await withCheckedContinuation { continuation in
-            var resumed = false
-            recognizer.recognitionTask(with: request) { result, error in
-                guard !resumed else { return }
-                if let result, result.isFinal {
-                    resumed = true
-                    let words = result.bestTranscription.segments
-                    if words.isEmpty {
-                        continuation.resume(returning: [])
-                        return
-                    }
-                    // Group words into ~8-second utterances and attach nearest diarized speaker
-                    var built: [TranscriptSegment] = []
-                    var chunkStart = words[0].timestamp
-                    var chunkEnd = words[0].timestamp + words[0].duration
-                    var chunkWords: [String] = []
-
-                    func flushChunk() {
-                        let text = chunkWords.joined(separator: " ").trimmingCharacters(in: .whitespaces)
-                        guard !text.isEmpty else { return }
-                        let matchedSpeakerId = samples.first(where: { $0.time >= chunkStart && $0.speakerId != nil })?.speakerId ?? speakers.first?.id
-                        let spk = speakers.first(where: { $0.id == matchedSpeakerId })
-                        built.append(TranscriptSegment(
-                            startTime: chunkStart,
-                            endTime: max(chunkStart + 1, chunkEnd),
-                            text: text,
-                            confidence: 0.92,
-                            speakerId: spk?.id,
-                            speakerLabel: spk?.displayName ?? "Speaker A",
-                            voiceEstimate: spk?.voiceEstimate,
-                            pitchHz: spk?.averagePitchHz,
-                            kind: .speech
-                        ))
-                    }
-
-                    for w in words {
-                        if !chunkWords.isEmpty && (w.timestamp - chunkStart >= 8.0 || w.timestamp - chunkEnd >= 1.8) {
-                            flushChunk()
-                            chunkStart = w.timestamp
-                            chunkWords = []
-                        }
-                        chunkWords.append(w.substring)
-                        chunkEnd = w.timestamp + w.duration
-                    }
-                    flushChunk()
-                    continuation.resume(returning: built)
-                } else if error != nil {
-                    resumed = true
-                    continuation.resume(returning: [])
-                }
-            }
-        }
-
-        return resultText.isEmpty
+        let recognized = await SpeechTranscriber.transcribeFile(
+            url: fileURL,
+            localeIdentifier: localeIdentifier,
+            activitySamples: samples,
+            speakers: speakers
+        )
+        return recognized.isEmpty
             ? buildAcousticPlaceholderSegments(samples: samples, speakers: speakers)
-            : resultText
+            : recognized
     }
 
     private static func buildAcousticPlaceholderSegments(

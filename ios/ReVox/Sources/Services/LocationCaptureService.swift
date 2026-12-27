@@ -29,9 +29,12 @@ public final class LocationCaptureService: NSObject, ObservableObject, CLLocatio
 
     public func captureCurrentLocation() async -> RecordingLocation? {
         guard isGeotaggingEnabled else { return nil }
-        requestPermissionIfNeeded()
-
         let status = manager.authorizationStatus
+        if status == .notDetermined {
+            manager.requestWhenInUseAuthorization()
+            statusLabel = "Awaiting location permission"
+            return latestLocation
+        }
         if status == .denied || status == .restricted {
             statusLabel = "Location permission denied"
             return nil
@@ -55,7 +58,12 @@ public final class LocationCaptureService: NSObject, ObservableObject, CLLocatio
     }
 
     private func requestSingleFix(timeoutSeconds: Double) async -> CLLocation? {
-        await withCheckedContinuation { continuation in
+        // Prevent leaked continuation if two capture requests overlap
+        if let existing = pendingContinuation {
+            pendingContinuation = nil
+            existing.resume(returning: manager.location)
+        }
+        return await withCheckedContinuation { continuation in
             pendingContinuation = continuation
             manager.requestLocation()
 

@@ -6,7 +6,8 @@ import UIKit
 public struct RemoteBridgeView: View {
     @ObservedObject var server: LANRemoteServer
     @Binding var stealthFaceMode: StealthFaceMode
-    @Binding var localeIdentifier: String
+    @Binding var uiLanguageRaw: String
+    @Binding var speechLocaleRaw: String
 
     private let context = CIContext()
     private let qrFilter = CIFilter.qrCodeGenerator()
@@ -68,28 +69,51 @@ public struct RemoteBridgeView: View {
             }
 
             Section("Pairing Security") {
-                Toggle("Require 4-Digit PIN (X-ReVox-Token)", isOn: $server.requirePin)
+                Toggle("Require Passkey Approval (No PIN Needed)", isOn: $server.requirePasskeyApproval)
+                Text("When a Webapp Remote connects, approve it with Face ID / Touch ID / Passkey instead of typing a PIN.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if server.pairedRemoteCount > 0 {
+                    LabeledContent("Authorized Remotes") {
+                        Text("\(server.pairedRemoteCount) active")
+                            .monospacedDigit()
+                            .foregroundStyle(.green)
+                    }
+                    Button("Revoke Paired Remotes", role: .destructive) {
+                        server.revokePairedRemotes()
+                    }
+                }
+
+                Toggle("Allow Optional 4-Digit PIN Fallback", isOn: $server.requirePin)
                 if server.requirePin {
-                    LabeledContent("Current PIN") {
+                    LabeledContent("Optional PIN") {
                         Text(server.pairingPin)
                             .font(.headline.monospacedDigit())
                     }
-                    Button("Rotate Pairing PIN") {
+                    Button("Rotate Optional PIN") {
                         server.pairingPin = String(format: "%04d", Int.random(in: 1000...9999))
                     }
                 }
             }
 
-            Section("Stealth & On-Device Transcription") {
+            Section("Language, Stealth & Speech Recognition") {
+                Picker("App UI Language", selection: $uiLanguageRaw) {
+                    ForEach(AppUILanguage.allCases) { lang in
+                        Text(lang.displayName).tag(lang.rawValue)
+                    }
+                }
+
+                Picker("Speech Recognition", selection: $speechLocaleRaw) {
+                    ForEach(SpeechLocaleChoice.allCases) { loc in
+                        Text(loc.displayName).tag(loc.rawValue)
+                    }
+                }
+
                 Picker("Dark-Screen Face", selection: $stealthFaceMode) {
                     ForEach(StealthFaceMode.allCases) { mode in
                         Text(mode.rawValue).tag(mode)
                     }
-                }
-
-                Picker("Speech Language", selection: $localeIdentifier) {
-                    Text("繁體中文 (zh-TW)").tag("zh-TW")
-                    Text("English (en-US)").tag("en-US")
                 }
             }
 

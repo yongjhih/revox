@@ -436,6 +436,48 @@ export const SAMPLE_SESSIONS: RecordingSession[] = [
       country: "Taiwan",
       capturedAt: "2026-12-25T23:05:00+08:00",
     },
+    sleepReport: {
+      snoreEvents: [
+        {
+          id: "sn-1",
+          startTime: 18.0,
+          endTime: 19.6,
+          peakDb: -21.0,
+          lowBandRatio: 0.72,
+          intensity: "moderate",
+        },
+        {
+          id: "sn-2",
+          startTime: 23.0,
+          endTime: 24.8,
+          peakDb: -18.5,
+          lowBandRatio: 0.75,
+          intensity: "moderate",
+        },
+        {
+          id: "sn-3",
+          startTime: 39.2,
+          endTime: 41.0,
+          peakDb: -11.4,
+          lowBandRatio: 0.79,
+          intensity: "loud",
+        },
+      ],
+      breathingPauses: [
+        {
+          id: "bp-1",
+          startTime: 24.8,
+          endTime: 39.2,
+          durationSeconds: 14.4,
+          followedByRecoveryGasp: true,
+          recoveryPeakDb: -11.4,
+          severity: "elevated",
+        },
+      ],
+      totalSnoreSeconds: 5.2,
+      longestPauseSeconds: 14.4,
+      pausesPerHour: 24.0,
+    },
     isPasskeyProtected: false,
     passkeyCredentialId: null,
     speakers: [

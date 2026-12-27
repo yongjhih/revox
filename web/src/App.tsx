@@ -5,6 +5,7 @@ import {
   CpuIcon,
   DownloadIcon,
   EyeOffIcon,
+  GlobeIcon,
   KeyRoundIcon,
   LockIcon,
   LockOpenIcon,
@@ -26,6 +27,7 @@ import {
   type ActivityFilter,
 } from "@/components/ActivityTimeline"
 import { CallImportDialog } from "@/components/CallImportDialog"
+import { LiveCaptionStage } from "@/components/LiveCaptionStage"
 import { RemoteInspector } from "@/components/RemoteInspector"
 import { TranscriptLedger } from "@/components/TranscriptLedger"
 import { YouTubeImportDialog } from "@/components/YouTubeImportDialog"
@@ -42,6 +44,14 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
 import {
   Sheet,
@@ -57,6 +67,14 @@ import {
   PlaybackAudioEnhancer,
   formatCaptureModeLabel,
 } from "@/lib/audioEnhancer"
+import {
+  type AppUILanguage,
+  SPEECH_LOCALE_OPTIONS,
+  type SpeechLocaleChoice,
+  UI_LANGUAGE_OPTIONS,
+  resolveSpeechLocale,
+  t,
+} from "@/lib/i18n"
 import { attachReVoxMcpBridge } from "@/lib/mcpBridge"
 import {
   isWebAuthnPasskeySupported,
@@ -75,6 +93,7 @@ import {
   computeActivitySpikes,
   formatTimecode,
 } from "@/lib/sampleSessions"
+import { scanSessionSleepBreathing } from "@/lib/sleepBreathingAnalyzer"
 import { cn } from "@/lib/utils"
 import {
   formatVoiceGenderLabel,
@@ -115,9 +134,21 @@ export function App() {
   )
   const [filterPlaceId, setFilterPlaceId] = React.useState<string | null>(null)
   const [captureMode, setCaptureMode] =
-    React.useState<AudioCaptureMode>("voice_isolation")
+    React.useState<AudioCaptureMode>("standard")
   const [playbackEnhancement, setPlaybackEnhancement] =
     React.useState<PlaybackEnhancementMode>("original")
+  const [lanPasskeyCredentialId, setLanPasskeyCredentialId] = React.useState<
+    string | null
+  >(null)
+  const [uiLanguage, setUiLanguage] = React.useState<AppUILanguage>("auto")
+  const [speechLocaleChoice, setSpeechLocaleChoice] =
+    React.useState<SpeechLocaleChoice>("auto")
+  const [showCCSubtitles, setShowCCSubtitles] = React.useState(true)
+  const [isScanningSleep, setIsScanningSleep] = React.useState(false)
+  const effectiveSpeechLocale = React.useMemo(
+    () => resolveSpeechLocale(speechLocaleChoice, uiLanguage),
+    [speechLocaleChoice, uiLanguage]
+  )
   const [activeSessionId, setActiveSessionId] = React.useState<string>(
     initialRegistry.sessions[0].id
   )
@@ -246,6 +277,13 @@ export function App() {
       activeSeg?.speakerId ?? null
     )
   }, [activeSession.transcript, currentTime, playbackEnhancement])
+
+  React.useEffect(() => {
+    return () => {
+      enhancerRef.current?.dispose()
+      enhancerRef.current = null
+    }
+  }, [])
 
   // Playback timer loop (real audio element OR synthetic playback for sample sessions)
   React.useEffect(() => {
@@ -549,6 +587,25 @@ export function App() {
     ]
   )
 
+  const handleScanSleepBreathing = React.useCallback(async () => {
+    setIsScanningSleep(true)
+    try {
+      const report = await scanSessionSleepBreathing(activeSession)
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === activeSession.id ? { ...s, sleepReport: report } : s
+        )
+      )
+      appendMcpLog(
+        "scan_sleep_breathing",
+        `${report.snoreEvents.length} snores, ${report.breathingPauses.length} pauses`,
+        "remote-ui"
+      )
+    } finally {
+      setIsScanningSleep(false)
+    }
+  }, [activeSession, appendMcpLog])
+
   const handleToggleSegmentBookmark = React.useCallback(
     (segmentId: string) => {
       setSessions((prev) =>
@@ -698,48 +755,69 @@ export function App() {
     [applyReconciledSessions, sessions]
   )
 
-  const handleConnectLan = React.useCallback(async () => {
-    setConnectionMode("connecting")
-    setConnectionError(null)
-    const client = new ReVoxLanClient({ baseUrl: lanUrl, pin: lanPin })
-    try {
-      const status = await client.fetchStatus()
-      const remoteRecordings = await client.fetchRecordings()
-      lanClientRef.current = client
-      setRemoteDeviceName(status.deviceName)
-      setIsRecording(status.isRecording)
-      setIsPaused(status.isPaused)
-      setIsStealthActive(status.isStealthActive)
-      setLiveElapsed(status.elapsed)
-      setLiveLevel(status.currentLevel)
-      setConnectionMode("lan")
-      if (remoteRecordings.length > 0) {
-        const reconciled = applyReconciledSessions(remoteRecordings)
-        setActiveSessionId(reconciled.sessions[0].id)
-      }
-      client.connectWebSocket(
-        (snapshot) => {
-          setIsRecording(snapshot.isRecording)
-          setIsPaused(snapshot.isPaused)
-          setIsStealthActive(snapshot.isStealthActive)
-          setLiveElapsed(snapshot.elapsed)
-          setLiveLevel(snapshot.currentLevel)
-          setLiveActivity(snapshot.currentActivity)
-          setLivePartialTranscript(snapshot.livePartialTranscript)
-        },
-        () => {
-          setConnectionMode("standalone")
+  const handleConnectLan = React.useCallback(
+    async (authMode: "passkey" | "pin" = "passkey") => {
+      setConnectionMode("connecting")
+      setConnectionError(null)
+      const client = new ReVoxLanClient({
+        baseUrl: lanUrl,
+        pin: authMode === "pin" ? lanPin : "",
+      })
+      try {
+        if (authMode === "passkey") {
+          const pk = await verifyPasskeyForSession(lanPasskeyCredentialId)
+          if (!pk.ok) {
+            setConnectionMode("standalone")
+            setConnectionError(pk.error ?? "Passkey authorization cancelled.")
+            return
+          }
+          if (pk.credentialId && pk.credentialId !== lanPasskeyCredentialId) {
+            setLanPasskeyCredentialId(pk.credentialId)
+          }
+          await client.pairWithPasskey(
+            "ReVox Webapp Remote",
+            pk.credentialId
+          )
         }
-      )
-    } catch (err) {
-      setConnectionMode("error")
-      setConnectionError(
-        err instanceof Error
-          ? `${err.message}. Verify ReVox iOS Remote Server is enabled on the same Wi-Fi.`
-          : "Unable to reach iOS LAN endpoint."
-      )
-    }
-  }, [lanPin, lanUrl])
+        const status = await client.fetchStatus()
+        const remoteRecordings = await client.fetchRecordings()
+        lanClientRef.current = client
+        setRemoteDeviceName(status.deviceName)
+        setIsRecording(status.isRecording)
+        setIsPaused(status.isPaused)
+        setIsStealthActive(status.isStealthActive)
+        setLiveElapsed(status.elapsed)
+        setLiveLevel(status.currentLevel)
+        setConnectionMode("lan")
+        if (remoteRecordings.length > 0) {
+          const reconciled = applyReconciledSessions(remoteRecordings)
+          setActiveSessionId(reconciled.sessions[0].id)
+        }
+        client.connectWebSocket(
+          (snapshot) => {
+            setIsRecording(snapshot.isRecording)
+            setIsPaused(snapshot.isPaused)
+            setIsStealthActive(snapshot.isStealthActive)
+            setLiveElapsed(snapshot.elapsed)
+            setLiveLevel(snapshot.currentLevel)
+            setLiveActivity(snapshot.currentActivity)
+            setLivePartialTranscript(snapshot.livePartialTranscript)
+          },
+          () => {
+            setConnectionMode("standalone")
+          }
+        )
+      } catch (err) {
+        setConnectionMode("error")
+        setConnectionError(
+          err instanceof Error
+            ? `${err.message}. Verify ReVox iOS Remote Server is enabled on the same Wi-Fi.`
+            : "Unable to reach iOS LAN endpoint."
+        )
+      }
+    },
+    [applyReconciledSessions, lanPasskeyCredentialId, lanPin, lanUrl]
+  )
 
   const handleDisconnectLan = React.useCallback(() => {
     lanClientRef.current?.disconnect()
@@ -787,6 +865,7 @@ export function App() {
         }
         await lanClientRef.current.sendCommand(pathMap[action], {
           title: options?.title,
+          locale: effectiveSpeechLocale,
           stealth: options?.stealth ?? isStealthActive,
         })
         if (action === "stop") {
@@ -811,7 +890,7 @@ export function App() {
         const rec = new BrowserLocalRecorder()
         try {
           await rec.start(
-            "zh-TW",
+            effectiveSpeechLocale,
             {
               onTick: ({
                 elapsed,
@@ -894,6 +973,7 @@ export function App() {
       applyReconciledSessions,
       captureMode,
       connectionMode,
+      effectiveSpeechLocale,
       handleToggleStealth,
       isRecording,
       isStealthActive,
@@ -1038,7 +1118,9 @@ export function App() {
             onClick={() => handleControlRecording("start")}
           >
             <CircleDotIcon data-icon="inline-start" />
-            {connectionMode === "lan" ? "Start iOS Capture" : "Record Local Mic"}
+            {connectionMode === "lan"
+              ? t("rail.start_ios", uiLanguage)
+              : t("rail.record_mic", uiLanguage)}
           </Button>
         )}
 
@@ -1050,7 +1132,7 @@ export function App() {
         >
           <span className="flex items-center gap-2">
             <EyeOffIcon className="size-3.5" />
-            Dark-Screen Stealth
+            {t("rail.stealth", uiLanguage)}
           </span>
           <span className="tabular-tc text-[11px]">
             {isStealthActive ? "ON" : "OFF"}
@@ -1062,7 +1144,7 @@ export function App() {
 
         <div className="flex flex-col gap-1 pt-1">
           <span className="text-[11px] font-medium text-sidebar-foreground/70">
-            Mic Profile (Voice / Spatial)
+            {t("rail.mic_profile", uiLanguage)}
           </span>
           <ToggleGroup
             value={[captureMode]}
@@ -1086,6 +1168,40 @@ export function App() {
             </ToggleGroupItem>
           </ToggleGroup>
         </div>
+
+        <div className="flex flex-col gap-1 pt-1">
+          <div className="flex items-center justify-between text-[11px] text-sidebar-foreground/70">
+            <span className="font-medium">
+              {t("rail.speech_lang", uiLanguage)}
+            </span>
+            <span className="tabular-tc text-[10px]">
+              {effectiveSpeechLocale}
+            </span>
+          </div>
+          <Select
+            value={speechLocaleChoice}
+            onValueChange={(val) => {
+              if (val) setSpeechLocaleChoice(val as SpeechLocaleChoice)
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-full"
+              aria-label="Select speech recognition language"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {SPEECH_LOCALE_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </div>
       </div>
 
       {places.length > 0 ? (
@@ -1093,7 +1209,7 @@ export function App() {
           <div className="flex items-center justify-between text-[11px] text-sidebar-foreground/65">
             <span className="flex items-center gap-1.5 font-medium">
               <MapPinIcon className="size-3" />
-              Filter by Place
+              {t("rail.filter_places", uiLanguage)}
             </span>
             {filterPlaceId ? (
               <button
@@ -1101,7 +1217,7 @@ export function App() {
                 onClick={() => setFilterPlaceId(null)}
                 className="underline hover:text-sidebar-foreground"
               >
-                Clear
+                {t("rail.clear", uiLanguage)}
               </button>
             ) : null}
           </div>
@@ -1215,12 +1331,18 @@ export function App() {
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[11px] text-sidebar-foreground/65 tabular-tc">
                   <span>{formatTimecode(session.duration)}</span>
-                  <span className="truncate">
-                    {session.location
-                      ? session.location.placeName
-                      : `${speechPct}% speech · ${participantCount}人`}
+                  <span>
+                    {speechPct}% speech · {participantCount}人
                   </span>
                 </div>
+                {session.location ? (
+                  <div className="flex items-center gap-1 truncate text-[10px] text-sidebar-foreground/55">
+                    <MapPinIcon className="size-2.5 shrink-0" />
+                    <span className="truncate">
+                      {session.location.placeName}
+                    </span>
+                  </div>
+                ) : null}
               </button>
             )
           })}
@@ -1233,9 +1355,9 @@ export function App() {
           className="flex items-center gap-1.5 font-medium underline-offset-4 hover:text-sidebar-foreground hover:underline"
         >
           <CpuIcon className="size-3.5" />
-          MCP Page
+          {t("rail.mcp_page", uiLanguage)}
         </a>
-        <span className="tabular-tc text-[11px]">13 WebMCP tools</span>
+        <span className="tabular-tc text-[11px]">14 WebMCP tools</span>
       </div>
     </div>
   )
@@ -1279,7 +1401,9 @@ export function App() {
               </Sheet>
 
               <h2 className="truncate text-lg font-semibold tracking-tight text-foreground">
-                {isRecording ? "Live Recording Session" : activeSession.title}
+                {isRecording
+                  ? t("header.live_recording", uiLanguage)
+                  : activeSession.title}
               </h2>
 
               {activeSession.isSample && !isRecording ? (
@@ -1382,6 +1506,31 @@ export function App() {
                 </Dialog>
               ) : null}
 
+              <Select
+                value={uiLanguage}
+                onValueChange={(val) => {
+                  if (val) setUiLanguage(val as AppUILanguage)
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="hidden w-28 sm:flex"
+                  aria-label="Select App UI language"
+                >
+                  <GlobeIcon className="size-3.5 text-muted-foreground" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {UI_LANGUAGE_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+
               <Button
                 size="icon-sm"
                 variant="ghost"
@@ -1416,8 +1565,12 @@ export function App() {
                     </SheetDescription>
                   </SheetHeader>
                   <RemoteInspector
+                    uiLanguage={uiLanguage}
                     spikes={activeSpikes}
                     bookmarks={activeSession.bookmarks}
+                    sleepReport={activeSession.sleepReport}
+                    isScanningSleep={isScanningSleep}
+                    onScanSleep={handleScanSleepBreathing}
                     people={voicePeople}
                     places={places}
                     sessions={sessions}
@@ -1434,7 +1587,7 @@ export function App() {
                     onSelectFilterPerson={setFilterPersonId}
                     onSelectFilterPlace={setFilterPlaceId}
                     onRenamePerson={handleRenamePerson}
-                    onOpenPersonRecording={handleOpenPersonRecording}
+                    onOpenRecording={handleOpenPersonRecording}
                     onLanUrlChange={setLanUrl}
                     onLanPinChange={setLanPin}
                     onConnectLan={handleConnectLan}
@@ -1569,7 +1722,7 @@ export function App() {
                   <div className="flex flex-wrap items-center gap-2">
                     {activeSession.location ? (
                       <Badge variant="outline">
-                        <MapPinIcon className="size-3 text-speech" />
+                        <MapPinIcon className="size-3 text-primary" />
                         {formatLocationLabel(activeSession.location)}
                       </Badge>
                     ) : null}
@@ -1584,7 +1737,7 @@ export function App() {
 
                   <div className="flex items-center gap-2">
                     <span className="hidden text-[11px] font-medium text-muted-foreground sm:inline">
-                      DSP &amp; Spatial
+                      {t("header.dsp_spatial", uiLanguage)}
                     </span>
                     <ToggleGroup
                       value={[playbackEnhancement]}
@@ -1613,6 +1766,17 @@ export function App() {
                 </div>
               ) : null}
 
+              {!isRecording ? (
+                <LiveCaptionStage
+                  uiLanguage={uiLanguage}
+                  segments={displayedSegments}
+                  currentTime={displayedTime}
+                  isEnabled={showCCSubtitles}
+                  onToggleEnabled={() => setShowCCSubtitles((v) => !v)}
+                  onSeek={(t) => handleSeek(t)}
+                />
+              ) : null}
+
               <div className="grid min-h-0 flex-1 grid-cols-1 xl:grid-cols-[1fr_320px]">
                 <TranscriptLedger
                   segments={displayedSegments}
@@ -1629,8 +1793,12 @@ export function App() {
 
                 <div className="hidden min-h-0 xl:block">
                   <RemoteInspector
+                    uiLanguage={uiLanguage}
                     spikes={activeSpikes}
                     bookmarks={activeSession.bookmarks}
+                    sleepReport={activeSession.sleepReport}
+                    isScanningSleep={isScanningSleep}
+                    onScanSleep={handleScanSleepBreathing}
                     people={voicePeople}
                     places={places}
                     sessions={sessions}
@@ -1647,7 +1815,7 @@ export function App() {
                     onSelectFilterPerson={setFilterPersonId}
                     onSelectFilterPlace={setFilterPlaceId}
                     onRenamePerson={handleRenamePerson}
-                    onOpenPersonRecording={handleOpenPersonRecording}
+                    onOpenRecording={handleOpenPersonRecording}
                     onLanUrlChange={setLanUrl}
                     onLanPinChange={setLanPin}
                     onConnectLan={handleConnectLan}
