@@ -1,0 +1,65 @@
+{
+  "name": "ReVox Devcontainer (Swift + React/shadcn + Covpages + MCP Pages)",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "."
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/git:1": {},
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+  "runArgs": [
+    "--add-host=host.docker.internal:host-gateway"
+  ],
+  "containerEnv": {
+    "AI_PROXY_HOST": "host.docker.internal",
+    "AI_PROXY_PORT": "8788",
+    "AI_PROXY_URL": "http://host.docker.internal:8788",
+    "AI_PROXY_HOME": "/home/vscode/.config/ai-proxy"
+  },
+  "mounts": [
+    "source=${localEnv:HOME}/.config/ai-proxy,target=/home/vscode/.config/ai-proxy,type=bind,consistency=cached"
+  ],
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "sswg.swift-lang",
+        "dbaeumer.vscode-eslint",
+        "esbenp.prettier-vscode",
+        "vitest.explorer",
+        "ryanluker.vscode-coverage-gutters",
+        "eamodio.gitlens",
+        "redhat.vscode-yaml"
+      ],
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "bash",
+        "swift.path": "/usr/bin",
+        "editor.formatOnSave": true,
+        "coverage-gutters.coverageFileNames": [
+          "coverage/lcov.info",
+          "web/coverage/lcov.info",
+          "docs/covpages/lcov.info"
+        ]
+      }
+    }
+  },
+  "forwardPorts": [
+    5173,
+    8080,
+    8788
+  ],
+  "portsAttributes": {
+    "5173": {
+      "label": "ReVox Webapp Remote (Vite)"
+    },
+    "8080": {
+      "label": "Covpages Preview"
+    },
+    "8788": {
+      "label": "ai-proxy Local Relay",
+      "onAutoForward": "notify"
+    }
+  },
+  "postCreateCommand": "swift --version && node --version && (cd web && npm install) && (cd ios && swift test)",
+  "remoteUser": "vscode"
+}

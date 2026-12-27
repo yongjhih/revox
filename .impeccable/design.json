@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-27T14:46:00Z",
+  "title": "Design System: ReVox",
+  "extensions": {
+    "colorMeta": {
+      "slate-blue": {
+        "role": "primary",
+        "displayName": "Slate Blue",
+        "canonical": "#2c5e8a",
+        "tonalRamp": ["#0f2233", "#183650", "#224a6d", "#2c5e8a", "#4377a6", "#5695cc", "#94bee3", "#e3edf5"]
+      },
+      "signal-vermilion": {
+        "role": "secondary",
+        "displayName": "Signal Vermilion",
+        "canonical": "#d63a2f",
+        "tonalRamp": ["#4a110d", "#741b15", "#a3271e", "#d63a2f", "#e54b40", "#ee766d", "#f6b0aa", "#fde6e4"]
+      },
+      "amber-ochre": {
+        "role": "secondary",
+        "displayName": "Amber Ochre",
+        "canonical": "#c87a19",
+        "tonalRamp": ["#422606", "#6b3f0b", "#995b11", "#c87a19", "#df9230", "#ebb267", "#f5d3a3", "#fbf0df"]
+      },
+      "script-paper": {
+        "role": "neutral",
+        "displayName": "Script Paper",
+        "canonical": "#f5f3ee",
+        "tonalRamp": ["#15181e", "#2b303a", "#4e5665", "#7a8292", "#a8adba", "#d8d3c8", "#eae6dc", "#f5f3ee"]
+      },
+      "obsidian-rail": {
+        "role": "neutral",
+        "displayName": "Obsidian Rail",
+        "canonical": "#15181e",
+        "tonalRamp": ["#0a0c10", "#111318", "#15181e", "#1e232d", "#282e3a", "#384152", "#677185", "#ece9e2"]
+      }
+    },
+    "typographyMeta": {
+      "title": { "displayName": "Title", "purpose": "Workspace session title and brand wordmark." },
+      "body": { "displayName": "Body", "purpose": "Multilingual transcript utterances capped at 68ch." },
+      "label": { "displayName": "Label", "purpose": "Speaker tags, inspector headings, and buttons." },
+      "timecode": { "displayName": "Timecode", "purpose": "Tabular monospace timestamps and dB measurements." }
+    },
+    "shadows": [
+      { "name": "flat-default", "value": "none", "purpose": "Surfaces remain flat and tonal at rest; structure uses 1px hairline borders." }
+    ],
+    "motion": [
+      { "name": "state-snap", "value": "150ms cubic-bezier(0.2, 0, 0, 1)", "purpose": "Crisp color and selection state transitions; disabled under prefers-reduced-motion." }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" },
+      { "name": "xl", "value": "1280px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Capture Button",
+      "kind": "button",
+      "refersTo": "button-capture",
+      "description": "High-contrast Signal Vermilion trigger to start or stop remote/local audio capture.",
+      "html": "<button class=\"ds-btn-capture\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><circle cx=\"12\" cy=\"12\" r=\"3\" fill=\"currentColor\"/></svg>Start iOS Capture</button>",
+      "css": ".ds-btn-capture { display:inline-flex; align-items:center; gap:6px; background:var(--destructive, #d63a2f); color:#ffffff; border:none; border-radius:7px; padding:7px 14px; font-size:13px; font-weight:600; cursor:pointer; transition:opacity 150ms ease; } .ds-btn-capture:hover { opacity:0.9; } .ds-btn-capture:focus-visible { outline:2px solid #5695cc; outline-offset:2px; }"
+    },
+    {
+      "name": "Primary Playback Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Slate Blue primary action for play/pause and LAN device connection.",
+      "html": "<button class=\"ds-btn-primary\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"currentColor\"><polygon points=\"6 4 20 12 6 20 6 4\"/></svg>Play</button>",
+      "css": ".ds-btn-primary { display:inline-flex; align-items:center; gap:6px; background:var(--primary, #2c5e8a); color:#f7f9fb; border:none; border-radius:7px; padding:7px 14px; font-size:13px; font-weight:600; cursor:pointer; transition:opacity 150ms ease; } .ds-btn-primary:hover { opacity:0.88; } .ds-btn-primary:focus-visible { outline:2px solid #2c5e8a; outline-offset:2px; }"
+    },
+    {
+      "name": "Lined Activity Track",
+      "kind": "custom",
+      "refersTo": "timeline-canvas",
+      "description": "Flat color-banded speech and ambient movement seek track over dark studio canvas.",
+      "html": "<div class=\"ds-track\"><span class=\"ds-bar ds-q\" style=\"height:16%\"></span><span class=\"ds-bar ds-m\" style=\"height:46%\"></span><span class=\"ds-bar ds-s\" style=\"height:84%\"></span><span class=\"ds-bar ds-s\" style=\"height:92%\"></span><span class=\"ds-bar ds-q\" style=\"height:14%\"></span><span class=\"ds-bar ds-s\" style=\"height:78%\"></span><span class=\"ds-playhead\"></span></div>",
+      "css": ".ds-track { position:relative; height:84px; background:#161a22; border-radius:6px; padding:12px 14px; display:flex; align-items:flex-end; gap:4px; } .ds-bar { flex:1; border-radius:2px 2px 0 0; } .ds-s { background:#d63a2f; } .ds-m { background:#c87a19; } .ds-q { background:#384152; } .ds-playhead { position:absolute; left:44%; top:0; bottom:0; width:2px; background:#f5f3ee; }"
+    },
+    {
+      "name": "Lined Transcript Row",
+      "kind": "custom",
+      "description": "Time-synced transcript utterance with tabular margin timecode and 4px activity seam.",
+      "html": "<div class=\"ds-row\"><span class=\"ds-tc\">00:58.0</span><span class=\"ds-seam\"></span><div class=\"ds-copy\"><span class=\"ds-spk\">Product Design</span><p>Active speech bursts in vermilion and ambient spikes in amber make seeking effortless.</p></div></div>",
+      "css": ".ds-row { display:grid; grid-template-columns:64px 4px 1fr; gap:12px; padding:10px 12px; border-radius:6px; background:#e3edf5; color:#15181e; } .ds-tc { font-family:ui-monospace, monospace; font-size:12px; font-variant-numeric:tabular-nums; color:#4e5665; } .ds-seam { background:#2c5e8a; border-radius:2px; } .ds-spk { display:block; font-size:12px; font-weight:600; color:#2c5e8a; margin-bottom:2px; } .ds-copy p { margin:0; font-size:14px; line-height:1.55; max-width:65ch; }"
+    },
+    {
+      "name": "Activity Peak Jump Row",
+      "kind": "chip",
+      "description": "Clickable spike row inside the inspector for one-tap seeking to speech or motion onsets.",
+      "html": "<button class=\"ds-peak\"><span class=\"ds-peak-left\"><i class=\"ds-dot\"></i>Speech burst #2</span><span class=\"ds-peak-tc\">00:58–01:34</span></button>",
+      "css": ".ds-peak { width:100%; display:flex; align-items:center; justify-content:space-between; padding:8px 12px; background:#faf8f4; border:1px solid #d8d3c8; border-radius:6px; font-size:12px; color:#15181e; cursor:pointer; } .ds-peak:hover { background:#e5e0d5; } .ds-peak-left { display:flex; align-items:center; gap:8px; font-weight:500; } .ds-dot { width:8px; height:8px; border-radius:2px; background:#d63a2f; display:inline-block; } .ds-peak-tc { font-family:ui-monospace, monospace; font-variant-numeric:tabular-nums; color:#4e5665; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Lined Script Ledger",
+    "overview": "ReVox pairs the calm restraint of a documentary film editor's lined script with the precision of a discreet field recorder. Across the static shadcn/ui Webapp Remote and the native SwiftUI Universal iOS/iPadOS/iPhone Duo app, visual emphasis belongs strictly to acoustic truth: where speech begins, where ambient room movement spikes, and which transcript line is active.",
+    "keyCharacteristics": [
+      "Deep obsidian-slate navigation rail paired with a warm script-paper primary stage (and optional Dark Studio mode).",
+      "Flat, unmodulated acoustic region colors separating speech, ambient movement, and quiet floor on one dark timeline canvas.",
+      "Synchronized vertical lined transcript rows with tabular margin timecodes and 4px activity seams.",
+      "Native Apple HIG conformance on iPhone, iPad, and iPhone Duo—never ported web chrome."
+    ],
+    "rules": [
+      {
+        "name": "The Three-Band Acoustic Rule",
+        "body": "Signal Vermilion means speech or active capture; Amber Ochre means ambient movement; Slate Blue means selection or MCP control. Never repurpose these three hues for decorative badges or marketing accents.",
+        "section": "colors"
+      },
+      {
+        "name": "The Pure-Black Stealth Rule",
+        "body": "On iOS stealth blackout mode, background is #000000 with status indicators capped at <=32% opacity so the phone emits near-zero table glare.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Timecode Rule",
+        "body": "Every timestamp, duration, and acoustic level uses tabular monospace numerals so scrubbing and live counters never jitter horizontally.",
+        "section": "typography"
+      },
+      {
+        "name": "The No-Eyebrow Rule",
+        "body": "Section and screen headings carry their own hierarchy without uppercase kicker labels above them.",
+        "section": "typography"
+      }
+    ],
+    "dos": [
+      "Do use semantic CSS variables (bg-background, bg-speech, bg-motion, text-muted-foreground) and .rail-surface scoping rather than raw Tailwind palette classes or manual dark: overrides.",
+      "Do label sample/demo recordings explicitly with a Sample badge whenever no live device recording is present.",
+      "Do keep mcp-key strictly out of localStorage, sessionStorage, IndexedDB, and cookies in mcp.html.",
+      "Do maintain >=44x44pt touch targets and Dynamic Type styles across iPhone, iPad, and iPhone Duo views."
+    ],
+    "donts": [
+      "Don't wrap transcript lines or activity peaks in nested decorative cards or add gradients to waveform bars.",
+      "Don't use Signal Vermilion or Amber Ochre for non-acoustic UI decoration.",
+      "Don't disable the iOS left-edge swipe back gesture or hide recording/stealth status from assistive technologies."
+    ]
+  }
+}

@@ -1,0 +1,109 @@
+import Foundation
+import XCTest
+@testable import ReVoxCore
+
+final class RecordingModelsTests: XCTestCase {
+    func testActivityKindLabels() {
+        XCTAssertEqual(ActivityKind.quiet.label, "Quiet")
+        XCTAssertEqual(ActivityKind.ambientMotion.label, "Movement")
+        XCTAssertEqual(ActivityKind.speech.label, "Speech")
+    }
+
+    func testActivitySampleClampsNormalizedLevel() {
+        let low = ActivitySample(id: 0, time: 0, rmsDb: -70, peakDb: -65, level: -0.4, kind: .quiet)
+        let high = ActivitySample(id: 1, time: 1, rmsDb: 2, peakDb: 4, level: 1.8, kind: .speech)
+        XCTAssertEqual(low.level, 0.0)
+        XCTAssertEqual(high.level, 1.0)
+    }
+
+    func testActivitySpikesAndRatiosDetectSpeechAndMovement() {
+        let samples: [ActivitySample] = [
+            ActivitySample(id: 0, time: 0.0, rmsDb: -56, peakDb: -54, level: 0.08, kind: .quiet),
+            ActivitySample(id: 1, time: 1.0, rmsDb: -20, peakDb: -15, level: 0.80, kind: .speech),
+            ActivitySample(id: 2, time: 2.0, rmsDb: -18, peakDb: -12, level: 0.90, kind: .speech),
+            ActivitySample(id: 3, time: 3.0, rmsDb: -55, peakDb: -52, level: 0.10, kind: .quiet),
+            ActivitySample(id: 4, time: 4.0, rmsDb: -34, peakDb: -26, level: 0.52, kind: .ambientMotion),
+            ActivitySample(id: 5, time: 5.0, rmsDb: -22, peakDb: -17, level: 0.76, kind: .speech),
+        ]
+
+        let session = RecordingSession(
+            id: "test-session",
+            title: "Unit Test Session",
+            duration: 10.0,
+            activitySamples: samples,
+            transcript: [
+                TranscriptSegment(startTime: 1.0, endTime: 2.5, text: "Hello ReVox", speakerLabel: "Host", kind: .speech)
+            ],
+            bookmarks: [
+                BookmarkMarker(time: 1.0, note: "Intro")
+            ]
+        )
+
+        XCTAssertEqual(session.speechRatio, 0.5, accuracy: 0.001)
+        XCTAssertEqual(session.motionRatio, 1.0 / 6.0, accuracy: 0.001)
+
+        let spikes = session.activitySpikes
+        XCTAssertEqual(spikes.count, 3)
+        XCTAssertEqual(spikes[0].kind, .speech)
+        XCTAssertEqual(spikes[0].label, "Speech burst #1")
+        XCTAssertEqual(spikes[0].startTime, 1.0)
+        XCTAssertEqual(spikes[0].peakLevel, 0.90, accuracy: 0.001)
+        XCTAssertGreaterThan(spikes[0].duration, 0)
+
+        XCTAssertEqual(spikes[1].kind, .ambientMotion)
+        XCTAssertEqual(spikes[1].label, "Ambient spike #1")
+
+        XCTAssertEqual(spikes[2].kind, .speech)
+        XCTAssertEqual(spikes[2].label, "Speech burst #2")
+    }
+
+    func testEmptySessionRatiosAndSpikes() {
+        let empty = RecordingSession(
+            title: "Empty",
+            duration: 0,
+            activitySamples: [],
+            transcript: []
+        )
+        XCTAssertEqual(empty.speechRatio, 0)
+        XCTAssertEqual(empty.motionRatio, 0)
+        XCTAssertTrue(empty.activitySpikes.isEmpty)
+    }
+
+    func testTimecodeFormatter() {
+        XCTAssertEqual(TimecodeFormatter.format(-3.0), "00:00")
+        XCTAssertEqual(TimecodeFormatter.format(65.4), "01:05")
+        XCTAssertEqual(TimecodeFormatter.format(65.4, showTenths: true), "01:05.4")
+        XCTAssertEqual(TimecodeFormatter.format(125.9, showTenths: true), "02:05.9")
+    }
+
+    func testSessionCodableRoundTrip() throws {
+        let original = RecordingSession(
+            id: "roundtrip-1",
+            title: "Stealth Capture",
+            createdAt: Date(timeIntervalSince1970: 1_766_800_000),
+            duration: 42.5,
+            localeIdentifier: "zh-TW",
+            isSample: false,
+            deviceName: "iPhone Duo",
+            activitySamples: [
+                ActivitySample(id: 0, time: 0.5, rmsDb: -24, peakDb: -19, level: 0.72, kind: .speech)
+            ],
+            transcript: [
+                TranscriptSegment(id: "t1", startTime: 0.5, endTime: 4.0, text: "測試背景錄音", isBookmarked: true)
+            ],
+            bookmarks: [
+                BookmarkMarker(id: "b1", time: 0.5, note: "Start")
+            ]
+        )
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(original)
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(RecordingSession.self, from: data)
+
+        XCTAssertEqual(decoded, original)
+    }
+}

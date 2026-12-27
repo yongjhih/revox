@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>ReVox MCP Page — Recorder Remote &amp; Transcript WebMCP</title>
+  <style>
+    :root {
+      --bg: #f5f3ee;
+      --fg: #15181e;
+      --muted: #4e5665;
+      --surface: #faf8f4;
+      --border: #d8d3c8;
+      --primary: #2c5e8a;
+      --primary-fg: #ffffff;
+      --speech: #d63a2f;
+      --motion: #c87a19;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111318;
+        --fg: #eceae3;
+        --muted: #9ba4b6;
+        --surface: #171a21;
+        --border: #272d39;
+        --primary: #5695cc;
+        --primary-fg: #0b1118;
+        --speech: #e54b40;
+        --motion: #df9230;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.55;
+    }
+    header {
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      padding: 16px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    header h1 {
+      margin: 0;
+      font-size: 20px;
+      letter-spacing: -0.02em;
+    }
+    nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      font-size: 13px;
+    }
+    a {
+      color: var(--primary);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    a:hover { text-decoration: underline; }
+    main {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px 18px;
+    }
+    .status-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .lan-form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .lan-form input {
+      flex: 1;
+      min-width: 220px;
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--fg);
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+    }
+    .lan-form button {
+      padding: 7px 14px;
+      border-radius: 6px;
+      border: 1px solid var(--primary);
+      background: var(--primary);
+      color: var(--primary-fg);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>ReVox MCP Page</h1>
+    <nav>
+      <a href="./index.html">Back to ReVox Studio</a>
+      <a href="https://yongjhih.github.io/ai-proxy/dashboard#add-url=https%3A%2F%2Fyongjhih.github.io%2Frevox%2Fmcp.html" target="_blank" rel="noreferrer">Connect to ai-proxy</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="panel">
+      <div class="status-row">
+        <span>
+          <strong>Bridge Mode:</strong>
+          <span id="bridge-status">BroadcastChannel + Standalone Sample Fallback</span>
+        </span>
+        <code>npx ai-proxy add https://yongjhih.github.io/revox/mcp.html --name revox</code>
+      </div>
+      <div class="lan-form">
+        <input id="lan-endpoint" type="url" placeholder="Optional direct iOS LAN endpoint, e.g. http://192.168.1.42:8421" aria-label="Optional direct iOS LAN endpoint" />
+        <input id="lan-pin" type="password" placeholder="Optional PIN" style="max-width:140px;" aria-label="Optional pairing PIN" />
+        <button id="apply-lan" type="button">Apply LAN Target</button>
+      </div>
+    </section>
+
+    <div id="mcp-catalog"></div>
+  </main>
+
+  <script type="module">
+    import { mountMcpPageUi } from './web/ui.mjs';
+
+    const CHANNEL_NAME = 'revox-mcp-bridge';
+    const bridgeStatusEl = document.getElementById('bridge-status');
+    const lanInput = document.getElementById('lan-endpoint');
+    const pinInput = document.getElementById('lan-pin');
+    const applyLanBtn = document.getElementById('apply-lan');
+
+    // Keep optional LAN endpoint strictly in memory / query param (never store mcp-key or secrets in shared origin storage)
+    let lanBaseUrl = new URLSearchParams(window.location.search).get('lan') || '';
+    let lanPin = '';
+    if (lanBaseUrl) {
+      lanInput.value = lanBaseUrl;
+      bridgeStatusEl.textContent = `Direct iOS LAN (${lanBaseUrl}) + BroadcastChannel`;
+    }
+
+    applyLanBtn.addEventListener('click', () => {
+      lanBaseUrl = lanInput.value.trim().replace(/\/+$/, '');
+      lanPin = pinInput.value.trim();
+      bridgeStatusEl.textContent = lanBaseUrl
+        ? `Direct iOS LAN (${lanBaseUrl}) + BroadcastChannel`
+        : 'BroadcastChannel + Standalone Sample Fallback';
+    });
+
+    // Standalone sample fallback so MCP Pages works immediately even when index.html and iOS LAN are closed
+    const FALLBACK_SESSIONS = [
+      {
+        id: 'sample-arch-review',
+        title: 'Q4 Architecture Review (Sample)',
+        duration: 210,
+        deviceName: 'iPhone Duo (Sample)',
+        isSample: true,
+        locale: 'zh-TW',
+        bookmarks: [
+          { id: 'bm-1', time: 58.0, note: 'Timeline color separation decision' },
+          { id: 'bm-2', time: 122.1, note: 'LAN + MCP Pages bridge spec' }
+        ],
+        activitySpikes: [
+          { id: 'sp-1', startTime: 10, endTime: 36, kind: 'speech', label: 'Speech burst #1', peakLevel: 0.84 },
+          { id: 'sp-2', startTime: 44, endTime: 52, kind: 'motion', label: 'Ambient spike #1', peakLevel: 0.48 },
+          { id: 'sp-3', startTime: 58, endTime: 94, kind: 'speech', label: 'Speech burst #2', peakLevel: 0.91 },
+          { id: 'sp-4', startTime: 109, endTime: 118, kind: 'motion', label: 'Ambient spike #2', peakLevel: 0.52 },
+          { id: 'sp-5', startTime: 122, endTime: 158, kind: 'speech', label: 'Speech burst #3', peakLevel: 0.87 },
+          { id: 'sp-6', startTime: 171, endTime: 198, kind: 'speech', label: 'Speech burst #4', peakLevel: 0.78 }
+        ],
+        transcript: [
+          { id: 'seg-1', startTime: 10.4, endTime: 35.8, speakerLabel: 'Lead Engineer', kind: 'speech', text: '今天先確認 ReVox 在 iPhone Duo 折疊展開與 iPad 分割視窗下的版面切換，錄音過程中預設啟動全黑暗屏模式，避免會議桌上螢幕發光干擾。' },
+          { id: 'seg-2', startTime: 44.2, endTime: 51.6, speakerLabel: 'Room Sensor', kind: 'motion', text: '[Ambient movement — conference room door & notebook pages turning before Q&A]' },
+          { id: 'seg-3', startTime: 58.0, endTime: 93.4, speakerLabel: 'Product Design', kind: 'speech', text: 'On the timeline, we separate active speech bursts in vermilion from non-speech ambient spikes in amber, so anyone scrubbing a two-hour session can jump directly to where someone started speaking.' },
+          { id: 'seg-4', startTime: 122.1, endTime: 157.5, speakerLabel: 'Lead Engineer', kind: 'speech', text: '遠端控制透過區域網路 Bonjour 橋接靜態 GitHub Pages Webapp，同時在 mcp.html 註冊 WebMCP 工具，讓本機 AI 助手透過 ai-proxy 查詢逐字稿並跳轉至關鍵時間點。' }
+        ]
+      },
+      {
+        id: 'sample-field-taipei',
+        title: 'Field Interview — Taipei (Sample)',
+        duration: 185,
+        deviceName: 'iPhone 18 Pro (Sample)',
+        isSample: true,
+        locale: 'zh-TW',
+        bookmarks: [{ id: 'bm-f1', time: 8.2, note: 'Stealth screen feedback' }],
+        activitySpikes: [
+          { id: 'f-sp-1', startTime: 8, endTime: 42, kind: 'speech', label: 'Speech burst #1', peakLevel: 0.79 },
+          { id: 'f-sp-2', startTime: 56, endTime: 64, kind: 'motion', label: 'Ambient spike #1', peakLevel: 0.56 },
+          { id: 'f-sp-3', startTime: 78, endTime: 118, kind: 'speech', label: 'Speech burst #2', peakLevel: 0.89 }
+        ],
+        transcript: [
+          { id: 'f-1', startTime: 8.2, endTime: 41.5, speakerLabel: 'Interviewee', kind: 'speech', text: '在咖啡廳訪談時，手機放在桌上完全暗屏加上長按解鎖非常關鍵，不會不小心碰到就中斷背景錄音。' },
+          { id: 'f-3', startTime: 78.4, endTime: 117.2, speakerLabel: 'Researcher', kind: 'speech', text: '事後整理逐字稿時，我通常會開啟 Skip Silence，並直接點時間軸上紅色人聲區塊快速確認受訪者的原話。' }
+        ]
+      }
+    ];
+
+    function callOpenStudioTab(tool, input, signal) {
+      if (typeof BroadcastChannel === 'undefined') return Promise.resolve(null);
+      return new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        const channel = new BroadcastChannel(CHANNEL_NAME);
+        const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const timer = window.setTimeout(() => {
+          channel.close();
+          resolve(null);
+        }, 450);
+
+        const onAbort = () => {
+          window.clearTimeout(timer);
+          channel.close();
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+
+        channel.onmessage = (event) => {
+          const msg = event.data;
+          if (!msg || msg.type !== 'revox:mcp-response' || msg.requestId !== requestId) return;
+          window.clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+          channel.close();
+          if (msg.ok) {
+            resolve(msg.result);
+          } else {
+            reject(new Error(msg.error || 'Studio bridge error'));
+          }
+        };
+
+        channel.postMessage({
+          type: 'revox:mcp-request',
+          requestId,
+          tool,
+          input: input || {}
+        });
+      });
+    }
+
+    async function callLanApi(path, method = 'GET', body = null, signal) {
+      if (!lanBaseUrl) return null;
+      const headers = { 'Content-Type': 'application/json' };
+      if (lanPin) headers['X-ReVox-Token'] = lanPin;
+      const res = await fetch(`${lanBaseUrl}${path}`, {
+        method,
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+        signal
+      });
+      if (!res.ok) throw new Error(`LAN device HTTP ${res.status}`);
+      return res.json();
+    }
+
+    const tools = [
+      {
+        name: 'list_recordings',
+        description: 'List all ReVox audio recordings, durations, speech burst counts, and current recorder/LAN status.',
+        inputSchema: {
+          type: 'object',
+          properties: {},
+          additionalProperties: false
+        },
+        annotations: {
+          title: 'List Recordings',
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false
+        },
+        async execute(_input, { signal } = {}) {
+          const viaStudio = await callOpenStudioTab('list_recordings', {}, signal);
+          if (viaStudio) return viaStudio;
+          if (lanBaseUrl) {
+            const [status, recordings] = await Promise.all([
+              callLanApi('/api/status', 'GET', null, signal),
+              callLanApi('/api/recordings', 'GET', null, signal)
+            ]);
+            return { source: 'ios-lan', status, recordings };
+          }
+          return {
+            source: 'standalone-sample',
+            recordings: FALLBACK_SESSIONS.map((s) => ({
+              id: s.id,
+              title: s.title,
+              duration: s.duration,
+              deviceName: s.deviceName,
+              isSample: s.isSample,
+              speechBursts: s.activitySpikes.filter((x) => x.kind === 'speech').length,
+              motionSpikes: s.activitySpikes.filter((x) => x.kind === 'motion').length
+            }))
+          };
+        }
+      },
+      {
+        name: 'get_recording_details',
+        description: 'Read full transcript segments, bookmarks, and detected speech/movement spikes for a specific ReVox recording.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            sessionId: {
+              type: 'string',
+              description: 'Recording session ID (defaults to active session if omitted)'
+            }
+          },
+          additionalProperties: false
+        },
+        annotations: {
+          title: 'Get Recording Details',
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false
+        },
+        async execute(input = {}, { signal } = {}) {
+          const viaStudio = await callOpenStudioTab('get_recording_details', input, signal);
+          if (viaStudio) return viaStudio;
+          if (lanBaseUrl && input.sessionId) {
+            return callLanApi(`/api/recordings/${encodeURIComponent(input.sessionId)}`, 'GET', null, signal);
+          }
+          const found = FALLBACK_SESSIONS.find((s) => s.id === input.sessionId) || FALLBACK_SESSIONS[0];
+          return { source: 'standalone-sample', ...found };
+        }
+      },
+      {
+        name: 'search_transcripts',
+        description: 'Search across ReVox transcripts by keyword or speaker name and return matching timecodes for seeking.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: {
+              type: 'string',
+              description: 'Search keyword in English or Traditional Chinese'
+            }
+          },
+          required: ['query'],
+          additionalProperties: false
+        },
+        annotations: {
+          title: 'Search Transcripts',
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false
+        },
+        async execute({ query }, { signal } = {}) {
+          const viaStudio = await callOpenStudioTab('search_transcripts', { query }, signal);
+          if (viaStudio) return viaStudio;
+          if (lanBaseUrl) {
+            return callLanApi(`/api/search?q=${encodeURIComponent(query)}`, 'GET', null, signal);
+          }
+          const q = String(query || '').toLowerCase();
+          const matches = [];
+          for (const s of FALLBACK_SESSIONS) {
+            for (const seg of s.transcript) {
+              if (!q || seg.text.toLowerCase().includes(q) || seg.speakerLabel.toLowerCase().includes(q)) {
+                matches.push({
+                  sessionId: s.id,
+                  sessionTitle: s.title,
+                  startTime: seg.startTime,
+                  speakerLabel: seg.speakerLabel,
+                  kind: seg.kind,
+                  text: seg.text
+                });
+              }
+            }
+          }
+          return { source: 'standalone-sample', query, count: matches.length, matches };
+        }
+      },
+      {
+        name: 'get_activity_spikes',
+        description: 'Return detected speech bursts and ambient movement spikes with start/end timestamps so the user or AI can seek straight to active moments.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            sessionId: {
+              type: 'string',
+              description: 'Recording session ID (defaults to active session)'
+            },
+            kind: {
+              type: 'string',
+              enum: ['all', 'speech', 'motion'],
+              description: 'Filter by activity type: all, speech, or motion'
+            }
+          },
+          additionalProperties: false
+        },
+        annotations: {
+          title: 'Get Activity Spikes',
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false
+        },
+        async execute(input = {}, { signal } = {}) {
+          const viaStudio = await callOpenStudioTab('get_activity_spikes', input, signal);
+          if (viaStudio) return viaStudio;
+          const found = FALLBACK_SESSIONS.find((s) => s.id === input.sessionId) || FALLBACK_SESSIONS[0];
+          const kind = input.kind || 'all';
+          return {
+            source: 'standalone-sample',
+            sessionId: found.id,
+            title: found.title,
+            spikes: found.activitySpikes.filter((sp) => kind === 'all' || sp.kind === kind)
+          };
+        }
+      },
+      {
+        name: 'seek_playback',
+        description: 'Seek ReVox playback and highlight the transcript timeline at a target timestamp in seconds. Only invoke when explicitly requested by the human user.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            sessionId: {
+              type: 'string',
+              description: 'Optional session ID to switch to before seeking'
+            },
+            timeSeconds: {
+              type: 'number',
+              description: 'Target playback timestamp in seconds'
+            }
+          },
+          required: ['timeSeconds'],
+          additionalProperties: false
+        },
+        annotations: {
+          title: 'Seek Playback Timeline',
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false
+        },
+        async execute(input, { signal } = {}) {
+          const viaStudio = await callOpenStudioTab('seek_playback', input, signal);
+          if (viaStudio) return viaStudio;
+          if (lanBaseUrl) {
+            return callLanApi('/api/seek', 'POST', { sessionId: input.sessionId, time: input.timeSeconds }, signal);
+          }
+          return {
+            ok: true,
+            note: 'Open index.html in another tab or configure a direct iOS LAN URL to see live playhead sync.',
+            timeSeconds: input.timeSeconds
+          };
+        }
+      },
+      {
+        name: 'control_recording',
+        description: 'Start, stop, pause, resume recording or toggle iOS dark-screen stealth mode on the paired iPhone/iPad/iPhone Duo or open ReVox Webapp Remote. Only invoke when explicitly requested by the human user.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            action: {
+              type: 'string',
+              enum: ['start', 'stop', 'pause', 'resume', 'toggle_stealth'],
+              description: 'Recorder control action'
+            },
+            title: {
+              type: 'string',
+              description: 'Optional recording title when starting or stopping'
+            },
+            stealth: {
+              type: 'boolean',
+              description: 'Optional explicit boolean for dark-screen stealth mode'
+            }
+          },
+          required: ['action'],
+          additionalProperties: false
+        },
+        annotations: {
+          title: 'Control Recording & Stealth Mode',
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false
+        },
+        async execute(input, { signal } = {}) {
+          const viaStudio = await callOpenStudioTab('control_recording', input, signal);
+          if (viaStudio) return viaStudio;
+          if (lanBaseUrl) {
+            if (input.action === 'toggle_stealth') {
+              return callLanApi('/api/stealth', 'POST', { enabled: input.stealth ?? true }, signal);
+            }
+            return callLanApi(`/api/record/${encodeURIComponent(input.action)}`, 'POST', {
+              title: input.title,
+              stealth: input.stealth
+            }, signal);
+          }
+          return {
+            ok: false,
+            error: 'No active ReVox Studio tab or iOS LAN endpoint configured.'
+          };
+        }
+      },
+      {
+        name: 'add_bookmark',
+        description: 'Add a timestamped bookmark marker to a ReVox recording session. Only invoke when explicitly requested by the human user.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            sessionId: {
+              type: 'string',
+              description: 'Target session ID (defaults to active session)'
+            },
+            timeSeconds: {
+              type: 'number',
+              description: 'Timestamp in seconds (defaults to current playhead)'
+            },
+            note: {
+              type: 'string',
+              description: 'Short label for the bookmark'
+            }
+          },
+          required: ['note'],
+          additionalProperties: false
+        },
+        annotations: {
+          title: 'Add Bookmark Marker',
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false
+        },
+        async execute(input, { signal } = {}) {
+          const viaStudio = await callOpenStudioTab('add_bookmark', input, signal);
+          if (viaStudio) return viaStudio;
+          if (lanBaseUrl) {
+            return callLanApi('/api/bookmark', 'POST', {
+              sessionId: input.sessionId,
+              time: input.timeSeconds ?? 0,
+              note: input.note
+            }, signal);
+          }
+          const target = FALLBACK_SESSIONS.find((s) => s.id === input.sessionId) || FALLBACK_SESSIONS[0];
+          const bm = { id: `bm-${Date.now()}`, time: input.timeSeconds ?? 0, note: input.note };
+          target.bookmarks.push(bm);
+          return { source: 'standalone-sample', bookmark: bm };
+        }
+      }
+    ];
+
+    mountMcpPageUi({
+      container: document.getElementById('mcp-catalog'),
+      title: 'ReVox WebMCP Tools',
+      tools
+    });
+  </script>
+</body>
+</html>

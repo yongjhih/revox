@@ -1,0 +1,104 @@
+name: Deploy ReVox Webapp, Covpages & MCP Pages
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "revox-pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: swift:5.10-bookworm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends curl ca-certificates gnupg git
+          mkdir -p /etc/apt/keyrings
+          curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" > /etc/apt/sources.list.d/nodesource.list
+          apt-get update && apt-get install -y --no-install-recommends nodejs
+
+      - name: Install & Build Webapp Remote + MCP Pages
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Restore Coverage History Cache
+        uses: actions/cache/restore@v4
+        with:
+          path: web/dist/covpages/history.json
+          key: revox-covpages-history-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            revox-covpages-history-${{ github.ref_name }}-
+            revox-covpages-history-main-
+
+      - name: Run Swift + Web Tests & Generate Covpages Report
+        run: |
+          chmod +x ./scripts/coverage.sh
+          GENERATE_COVPAGES=0 ./scripts/coverage.sh
+          git clone --depth 1 https://github.com/yongjhih/covpages.git /tmp/covpages
+          (cd /tmp/covpages && npm ci --ignore-scripts && npm run build)
+          node /tmp/covpages/bin/covpages.js generate \
+            --input coverage/lcov.info \
+            --output web/dist/covpages \
+            --commit "${{ github.sha }}" \
+            ${{ github.ref_type == 'branch' && format('--branch "{0}"', github.ref_name) || '' }} \
+            ${{ github.ref_type == 'tag' && format('--tag "{0}"', github.ref_name) || '' }} \
+            --message "${{ github.event.head_commit.message || 'Update ReVox coverage' }}" \
+            --repo "${{ github.repository }}" \
+            --title "ReVox Coverage" \
+            --base-url "/revox/covpages/" \
+            --save-raw \
+            --mcp
+          cp web/dist/covpages/badge.svg web/dist/badge.svg
+          touch web/dist/.nojekyll
+
+      - name: Save Coverage History Cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: web/dist/covpages/history.json
+          key: revox-covpages-history-${{ github.ref_name }}-${{ github.run_id }}
+
+      - name: Verify MCP Pages Compliance (Webapp + Covpages)
+        run: |
+          git clone --depth 1 https://github.com/yongjhih/ai-proxy.git /tmp/ai-proxy
+          node /tmp/ai-proxy/bin/ai-proxy.mjs doctor --dir web/dist
+          node /tmp/ai-proxy/bin/ai-proxy.mjs doctor --dir web/dist/covpages
+
+      - name: Upload Pages Artifact
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

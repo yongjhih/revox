@@ -1,0 +1,23 @@
+# macOS & Xcode
+.DS_Store
+ios/.build/
+ios/ReVox.xcodeproj/xcuserdata/
+ios/ReVox.xcodeproj/project.xcworkspace/xcuserdata/
+DerivedData/
+*.xcresult
+
+# Node / Web
+web/node_modules/
+web/dist/
+web/coverage/
+coverage/
+docs/
+*.log
+
+# SwiftPM
+ios/.swiftpm/
+
+# Impeccable scratch/local
+.impeccable/config.local.json
+.impeccable/review/
+.impeccable/mocks/
