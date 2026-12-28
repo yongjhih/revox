@@ -11,6 +11,8 @@ public struct RootAdaptiveView: View {
     @StateObject private var passkeyManager = PasskeyAccessManager()
     @StateObject private var callMonitor = CallMonitorService()
     @StateObject private var locationService = LocationCaptureService()
+    @StateObject private var pipController = RecordingPiPController()
+    @StateObject private var bgNotifications = BackgroundNotificationController()
 
     @State private var isStealthPresented: Bool = false
     @State private var stealthFaceMode: StealthFaceMode = .pureBlack
@@ -266,13 +268,33 @@ public struct RootAdaptiveView: View {
         }
         .onAppear {
             wireBridge()
+            bgNotifications.requestPermissionIfNeeded()
             if !server.isRunning {
                 server.start(port: 8421)
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background {
+            switch phase {
+            case .background:
                 passkeyManager.lockAll()
+                if recorder.isRecording {
+                    bgNotifications.postActiveRecordingNotification(
+                        elapsed: recorder.elapsed,
+                        isPaused: recorder.isPaused,
+                        bookmarkCount: recorder.liveBookmarks.count
+                    )
+                    bgNotifications.updateNowPlaying(
+                        title: recorder.isPaused ? "ReVox · Paused" : "ReVox · Recording",
+                        subtitle: "Background Audio Active",
+                        elapsed: recorder.elapsed,
+                        duration: 0,
+                        isPlaying: !recorder.isPaused
+                    )
+                }
+            case .active:
+                bgNotifications.clearActiveRecordingNotification()
+            default:
+                break
             }
         }
         .onOpenURL { incomingURL in
@@ -484,6 +506,47 @@ public struct RootAdaptiveView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+                    }
+
+                    Divider()
+
+                    // Floating PiP & Background Notification Controls (browse web / reply to messages while recording)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Label(L("pip.title"), systemImage: "pip.enter")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            if recorder.isRecording && pipController.isSupported {
+                                Button {
+                                    pipController.togglePiP()
+                                } label: {
+                                    Label(
+                                        pipController.isPiPActive ? L("pip.close") : L("pip.float_now"),
+                                        systemImage: pipController.isPiPActive ? "pip.exit" : "pip.enter"
+                                    )
+                                    .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+
+                        if pipController.isSupported {
+                            Toggle(L("pip.auto"), isOn: $pipController.isAutoPiPEnabled)
+                                .font(.caption)
+                        }
+
+                        Toggle(L("pip.notif"), isOn: $bgNotifications.isNotificationControlEnabled)
+                            .font(.caption)
+                            .onChange(of: bgNotifications.isNotificationControlEnabled) { _, enabled in
+                                if enabled { bgNotifications.requestPermissionIfNeeded() }
+                            }
+
+                        // Inline AVSampleBufferDisplayLayer host (required by iOS AVPictureInPictureController)
+                        PiPHostLayerView(controller: pipController)
+                            .frame(height: recorder.isRecording ? 86 : 1)
+                            .opacity(recorder.isRecording ? 1 : 0.01)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                 }
                 .padding(12)
@@ -778,6 +841,97 @@ public struct RootAdaptiveView: View {
 
         recorder.onTelemetryTick = {
             server.broadcastSnapshot()
+            let caption = recorder.transcriber.livePartialText.isEmpty
+                ? (recorder.liveSegments.last?.text ?? "")
+                : recorder.transcriber.livePartialText
+            pipController.updateRecordingState(
+                isRecording: recorder.isRecording,
+                isPaused: recorder.isPaused,
+                elapsed: recorder.elapsed,
+                activity: recorder.currentActivity,
+                recentSamples: recorder.liveSamples,
+                liveCaption: caption,
+                speakerCount: recorder.liveSpeakers.count
+            )
+            if !recorder.isRecording {
+                bgNotifications.clearActiveRecordingNotification()
+                if !recorder.isPlaying {
+                    bgNotifications.clearNowPlaying()
+                }
+            }
+        }
+
+        pipController.onTogglePauseFromPiP = { shouldPlay in
+            if shouldPlay {
+                if recorder.isRecording && recorder.isPaused {
+                    recorder.resumeRecording()
+                }
+            } else {
+                if recorder.isRecording && !recorder.isPaused {
+                    recorder.pauseRecording()
+                }
+            }
+            server.broadcastSnapshot()
+        }
+
+        bgNotifications.onTogglePause = {
+            if recorder.isRecording {
+                if recorder.isPaused {
+                    recorder.resumeRecording()
+                } else {
+                    recorder.pauseRecording()
+                }
+                bgNotifications.postActiveRecordingNotification(
+                    elapsed: recorder.elapsed,
+                    isPaused: recorder.isPaused,
+                    bookmarkCount: recorder.liveBookmarks.count
+                )
+            }
+        }
+
+        bgNotifications.onBookmark = {
+            if recorder.isRecording {
+                _ = recorder.addLiveBookmark(note: "Notification mark")
+                bgNotifications.postActiveRecordingNotification(
+                    elapsed: recorder.elapsed,
+                    isPaused: recorder.isPaused,
+                    bookmarkCount: recorder.liveBookmarks.count
+                )
+            }
+        }
+
+        bgNotifications.onStopAndSave = {
+            if let saved = recorder.stopRecording() {
+                store.add(saved)
+            }
+            isStealthPresented = false
+            pipController.stopPiP()
+            bgNotifications.clearActiveRecordingNotification()
+            bgNotifications.clearNowPlaying()
+        }
+
+        bgNotifications.onRemotePlayToggle = {
+            if recorder.isRecording {
+                if recorder.isPaused {
+                    recorder.resumeRecording()
+                } else {
+                    recorder.pauseRecording()
+                }
+            } else if let selected = store.selectedSession, !passkeyManager.isLocked(selected) {
+                recorder.loadAndTogglePlay(session: selected)
+            }
+        }
+
+        bgNotifications.onRemoteSkipForward = {
+            if let selected = store.selectedSession, !passkeyManager.isLocked(selected) {
+                recorder.seek(to: recorder.playbackTime + 15, in: selected)
+            }
+        }
+
+        bgNotifications.onRemoteSkipBackward = {
+            if let selected = store.selectedSession, !passkeyManager.isLocked(selected) {
+                recorder.seek(to: recorder.playbackTime - 15, in: selected)
+            }
         }
 
         server.snapshotProvider = {

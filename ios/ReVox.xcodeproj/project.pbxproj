@@ -22,6 +22,8 @@
 		AA0001182D00000100000001 /* AcousticActivityClassifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002192D00000100000001 /* AcousticActivityClassifier.swift */; };
 		AA0001192D00000100000001 /* AppLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00021A2D00000100000001 /* AppLocalization.swift */; };
 		AA00011A2D00000100000001 /* SleepBreathingAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00021B2D00000100000001 /* SleepBreathingAnalyzer.swift */; };
+		AA00011B2D00000100000001 /* RecordingPiPController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00021C2D00000100000001 /* RecordingPiPController.swift */; };
+		AA00011C2D00000100000001 /* BackgroundNotificationController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00021D2D00000100000001 /* BackgroundNotificationController.swift */; };
 		AA00010E2D00000100000001 /* PasskeyAccessManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00020F2D00000100000001 /* PasskeyAccessManager.swift */; };
 		AA0001032D00000100000001 /* SpeechTranscriber.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002032D00000100000001 /* SpeechTranscriber.swift */; };
 		AA0001042D00000100000001 /* AudioRecorderEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002042D00000100000001 /* AudioRecorderEngine.swift */; };
@@ -52,6 +54,8 @@
 		AA0002192D00000100000001 /* AcousticActivityClassifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AcousticActivityClassifier.swift; sourceTree = "<group>"; };
 		AA00021A2D00000100000001 /* AppLocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLocalization.swift; sourceTree = "<group>"; };
 		AA00021B2D00000100000001 /* SleepBreathingAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepBreathingAnalyzer.swift; sourceTree = "<group>"; };
+		AA00021C2D00000100000001 /* RecordingPiPController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingPiPController.swift; sourceTree = "<group>"; };
+		AA00021D2D00000100000001 /* BackgroundNotificationController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundNotificationController.swift; sourceTree = "<group>"; };
 		AA00020F2D00000100000001 /* PasskeyAccessManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasskeyAccessManager.swift; sourceTree = "<group>"; };
 		AA0002032D00000100000001 /* SpeechTranscriber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechTranscriber.swift; sourceTree = "<group>"; };
 		AA0002042D00000100000001 /* AudioRecorderEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRecorderEngine.swift; sourceTree = "<group>"; };
@@ -131,6 +135,8 @@
 				AA00020F2D00000100000001 /* PasskeyAccessManager.swift */,
 				AA0002142D00000100000001 /* CallRecordingSupport.swift */,
 				AA0002172D00000100000001 /* LocationCaptureService.swift */,
+				AA00021C2D00000100000001 /* RecordingPiPController.swift */,
+				AA00021D2D00000100000001 /* BackgroundNotificationController.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -238,6 +244,8 @@
 				AA0001182D00000100000001 /* AcousticActivityClassifier.swift in Sources */,
 				AA0001192D00000100000001 /* AppLocalization.swift in Sources */,
 				AA00011A2D00000100000001 /* SleepBreathingAnalyzer.swift in Sources */,
+				AA00011B2D00000100000001 /* RecordingPiPController.swift in Sources */,
+				AA00011C2D00000100000001 /* BackgroundNotificationController.swift in Sources */,
 				AA00010E2D00000100000001 /* PasskeyAccessManager.swift in Sources */,
 				AA0001032D00000100000001 /* SpeechTranscriber.swift in Sources */,
 				AA0001042D00000100000001 /* AudioRecorderEngine.swift in Sources */,

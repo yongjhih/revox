@@ -14,6 +14,7 @@ import {
   MicIcon,
   MoonIcon,
   PauseIcon,
+  PictureInPicture2Icon,
   PlayIcon,
   RadioIcon,
   SlidersHorizontalIcon,
@@ -94,6 +95,7 @@ import {
   formatTimecode,
 } from "@/lib/sampleSessions"
 import { scanSessionSleepBreathing } from "@/lib/sleepBreathingAnalyzer"
+import { WebPiPMonitor, isBrowserPiPSupported } from "@/lib/webPipMonitor"
 import { cn } from "@/lib/utils"
 import {
   formatVoiceGenderLabel,
@@ -145,6 +147,8 @@ export function App() {
     React.useState<SpeechLocaleChoice>("auto")
   const [showCCSubtitles, setShowCCSubtitles] = React.useState(true)
   const [isScanningSleep, setIsScanningSleep] = React.useState(false)
+  const [isPipActive, setIsPipActive] = React.useState(false)
+  const pipMonitorRef = React.useRef<WebPiPMonitor | null>(null)
   const effectiveSpeechLocale = React.useMemo(
     () => resolveSpeechLocale(speechLocaleChoice, uiLanguage),
     [speechLocaleChoice, uiLanguage]
@@ -282,8 +286,79 @@ export function App() {
     return () => {
       enhancerRef.current?.dispose()
       enhancerRef.current = null
+      pipMonitorRef.current?.dispose()
+      pipMonitorRef.current = null
     }
   }, [])
+
+  // Keep Browser Floating PiP Mini-Monitor in sync with live capture / playback & CC captions
+  React.useEffect(() => {
+    if (!isPipActive || !pipMonitorRef.current) return
+    const activeSeg = displayedSegments.find(
+      (seg) => displayedTime >= seg.startTime && displayedTime <= seg.endTime + 0.35
+    )
+    const caption = isRecording
+      ? livePartialTranscript || displayedSegments[displayedSegments.length - 1]?.text || ""
+      : activeSeg?.text || ""
+    pipMonitorRef.current.update({
+      title: activeSession.title,
+      isRecording,
+      isPaused,
+      isPlaying,
+      elapsed: displayedTime,
+      caption,
+      samples: displayedSamples,
+    })
+  }, [
+    activeSession.title,
+    displayedSamples,
+    displayedSegments,
+    displayedTime,
+    isPaused,
+    isPipActive,
+    isPlaying,
+    isRecording,
+    livePartialTranscript,
+  ])
+
+  const handleToggleWebPiP = React.useCallback(async () => {
+    if (!pipMonitorRef.current) {
+      pipMonitorRef.current = new WebPiPMonitor()
+    }
+    if (isPipActive) {
+      await pipMonitorRef.current.close()
+      setIsPipActive(false)
+      return
+    }
+    const activeSeg = displayedSegments.find(
+      (seg) => displayedTime >= seg.startTime && displayedTime <= seg.endTime + 0.35
+    )
+    const ok = await pipMonitorRef.current.open(
+      {
+        title: activeSession.title,
+        isRecording,
+        isPaused,
+        isPlaying,
+        elapsed: displayedTime,
+        caption: isRecording
+          ? livePartialTranscript
+          : activeSeg?.text || activeSession.title,
+        samples: displayedSamples,
+      },
+      () => setIsPipActive(false)
+    )
+    setIsPipActive(ok)
+  }, [
+    activeSession.title,
+    displayedSamples,
+    displayedSegments,
+    displayedTime,
+    isPaused,
+    isPipActive,
+    isPlaying,
+    isRecording,
+    livePartialTranscript,
+  ])
 
   // Playback timer loop (real audio element OR synthetic playback for sample sessions)
   React.useEffect(() => {
@@ -1458,6 +1533,20 @@ export function App() {
                     </Button>
                   ) : null}
                 </div>
+              ) : null}
+
+              {isBrowserPiPSupported() ? (
+                <Button
+                  size="sm"
+                  variant={isPipActive ? "secondary" : "outline"}
+                  onClick={handleToggleWebPiP}
+                  aria-label="Toggle floating Picture-in-Picture monitor"
+                >
+                  <PictureInPicture2Icon data-icon="inline-start" />
+                  <span className="hidden md:inline">
+                    {isPipActive ? "Exit PiP" : "PiP"}
+                  </span>
+                </Button>
               ) : null}
 
               <Button
