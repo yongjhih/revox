@@ -1,6 +1,12 @@
 import SwiftUI
 import UIKit
 
+/// Root adaptive experience modeled after Apple Voice Memos & Google Recorder:
+/// - Opens immediately to your searchable Recordings library with a permanently pinned
+///   bottom Red Record Dock (one thumb tap starts recording, zero settings clutter!).
+/// - Tapping Record opens a focused Live Recording Studio (timer + live waveform + live CC transcript + thumb controls).
+/// - Clean 3-tab structure on iPhone/folded Duo: Recordings | Albums (People & Places) | Settings (Audio, PiP, i18n, LAN & MCP).
+/// - Dual-pane NavigationSplitView on iPad & unfolded iPhone Duo.
 public struct RootAdaptiveView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
@@ -15,13 +21,15 @@ public struct RootAdaptiveView: View {
     @StateObject private var bgNotifications = BackgroundNotificationController()
 
     @State private var isStealthPresented: Bool = false
+    @State private var isLiveStudioSheetPresented: Bool = false
     @State private var stealthFaceMode: StealthFaceMode = .pureBlack
     @AppStorage("revox.uiLanguage") private var uiLanguageRaw: String = AppUILanguage.auto.rawValue
     @AppStorage("revox.speechLocale") private var speechLocaleRaw: String = SpeechLocaleChoice.auto.rawValue
-    @State private var liveFilter: TimelineActivityFilter = .all
-    @State private var showRemoteSheetInSplit: Bool = false
-    @State private var showPeopleSheetInSplit: Bool = false
-    @State private var showPlacesSheetInSplit: Bool = false
+
+    @State private var librarySearchQuery: String = ""
+    @State private var selectedAlbumSegment: Int = 0 // 0 = People, 1 = Places
+    @State private var showSettingsSheetInSplit: Bool = false
+    @State private var showAlbumsSheetInSplit: Bool = false
     @State private var showYouTubeImportSheet: Bool = false
     @State private var showCallSheet: Bool = false
     @State private var pausedByPhoneCall: Bool = false
@@ -47,175 +55,140 @@ public struct RootAdaptiveView: View {
         ReVoxL10n.text(key, language: uiLanguage)
     }
 
+    private var filteredSessions: [RecordingSession] {
+        let placeSessionIds: Set<String>? = filterPlaceId.flatMap { pid in
+            store.places.first(where: { $0.id == pid }).map { Set($0.sessionIds) }
+        }
+        let q = librarySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        return store.sessions.filter { session in
+            if let pid = filterPersonId, !session.speakers.contains(where: { $0.personId == pid }) {
+                return false
+            }
+            if let allowedPlaceIds = placeSessionIds, !allowedPlaceIds.contains(session.id) {
+                return false
+            }
+            guard !q.isEmpty else { return true }
+            if session.title.lowercased().contains(q) { return true }
+            if session.location?.shortDisplayName.lowercased().contains(q) == true { return true }
+            if session.speakers.contains(where: { $0.displayName.lowercased().contains(q) }) { return true }
+            if !passkeyManager.isLocked(session) {
+                if session.transcript.contains(where: { $0.text.lowercased().contains(q) }) { return true }
+            }
+            return false
+        }
+    }
+
     public var body: some View {
         GeometryReader { geo in
             let useDualPane = horizontalSizeClass == .regular || geo.size.width >= 680
 
-            Group {
+            ZStack {
+                // Always-mounted invisible PiP sample-buffer layer so auto-PiP works seamlessly from anywhere
+                PiPHostLayerView(controller: pipController)
+                    .frame(width: 2, height: 2)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+
                 if useDualPane {
                     // iPad & unfolded iPhone Duo dual-pane studio
                     NavigationSplitView(columnVisibility: $splitVisibility) {
-                        libraryListView(isSplitView: true)
+                        recordingsHomeList(isSplitView: true)
                             .navigationTitle("ReVox")
                             .toolbar {
                                 ToolbarItemGroup(placement: .topBarTrailing) {
+                                    importToolsMenu
                                     Button {
-                                        showCallSheet = true
+                                        showAlbumsSheetInSplit = true
                                     } label: {
-                                        Label("Phone Call", systemImage: "phone.badge.waveform.fill")
+                                        Label(L("tab.albums"), systemImage: "person.2.crop.square.stack")
                                     }
                                     Button {
-                                        showYouTubeImportSheet = true
+                                        showSettingsSheetInSplit = true
                                     } label: {
-                                        Label("YouTube URL", systemImage: "play.rectangle.fill")
-                                    }
-                                    Button {
-                                        showPeopleSheetInSplit = true
-                                    } label: {
-                                        Label("People", systemImage: "person.2.fill")
-                                    }
-                                    Button {
-                                        showPlacesSheetInSplit = true
-                                    } label: {
-                                        Label("Places", systemImage: "map.fill")
-                                    }
-                                    Button {
-                                        showRemoteSheetInSplit = true
-                                    } label: {
-                                        Label("Remote & MCP", systemImage: server.isRunning ? "dot.radiowaves.left.and.right" : "wifi.slash")
-                                    }
-                                    Button {
-                                        isStealthPresented = true
-                                    } label: {
-                                        Label("Dark Screen", systemImage: "moon.fill")
+                                        Label(L("tab.settings"), systemImage: "gearshape")
                                     }
                                 }
                             }
+                            .safeAreaInset(edge: .bottom) {
+                                bottomRecordDock(isSplitView: true)
+                            }
                     } detail: {
                         if recorder.isRecording {
-                            liveCaptureStudioView
+                            focusedLiveRecordingStudio(isModalSheet: false)
                         } else if let selected = store.selectedSession {
                             SessionDetailView(session: selected, recorder: recorder, store: store, passkeyManager: passkeyManager)
                         } else {
                             ContentUnavailableView(
                                 "Select a Recording",
                                 systemImage: "waveform",
-                                description: Text("Choose a session from the sidebar or start a discreet capture.")
+                                description: Text("Tap the red button to start recording or select a saved session.")
                             )
                         }
                     }
-                    .sheet(isPresented: $showPeopleSheetInSplit) {
+                    .sheet(isPresented: $showAlbumsSheetInSplit) {
                         NavigationStack {
-                            PeopleDirectoryView(
-                                store: store,
-                                recorder: recorder,
-                                passkeyManager: passkeyManager
-                            )
-                            .toolbar {
-                                ToolbarItem(placement: .confirmationAction) {
-                                    Button("Done") { showPeopleSheetInSplit = false }
-                                }
-                            }
-                        }
-                    }
-                    .sheet(isPresented: $showPlacesSheetInSplit) {
-                        NavigationStack {
-                            PlacesDirectoryView(
-                                store: store,
-                                recorder: recorder,
-                                passkeyManager: passkeyManager
-                            )
-                            .toolbar {
-                                ToolbarItem(placement: .confirmationAction) {
-                                    Button("Done") { showPlacesSheetInSplit = false }
-                                }
-                            }
-                        }
-                    }
-                    .sheet(isPresented: $showRemoteSheetInSplit) {
-                        NavigationStack {
-                            RemoteBridgeView(
-                                server: server,
-                                stealthFaceMode: $stealthFaceMode,
-                                uiLanguageRaw: $uiLanguageRaw,
-                                speechLocaleRaw: $speechLocaleRaw
-                            )
-                            .toolbar {
-                                ToolbarItem(placement: .confirmationAction) {
-                                    Button("Done") { showRemoteSheetInSplit = false }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // iPhone & folded iPhone Duo compact native TabView
-                    TabView {
-                        NavigationStack {
-                            liveCaptureStudioView
-                                .navigationTitle("ReVox")
-                        }
-                        .tabItem {
-                            Label(L("tab.record"), systemImage: "mic.fill")
-                        }
-
-                        NavigationStack {
-                            libraryListView(isSplitView: false)
-                                .navigationTitle(L("tab.library"))
+                            albumsContainerView
                                 .toolbar {
-                                    ToolbarItemGroup(placement: .topBarTrailing) {
-                                        Button {
-                                            showCallSheet = true
-                                        } label: {
-                                            Label("Phone Call", systemImage: "phone.badge.waveform.fill")
-                                        }
-                                        Button {
-                                            showYouTubeImportSheet = true
-                                        } label: {
-                                            Label("YouTube Test Input", systemImage: "play.rectangle.fill")
-                                        }
+                                    ToolbarItem(placement: .confirmationAction) {
+                                        Button("Done") { showAlbumsSheetInSplit = false }
                                     }
                                 }
                         }
+                    }
+                    .sheet(isPresented: $showSettingsSheetInSplit) {
+                        NavigationStack {
+                            settingsContainerView
+                                .toolbar {
+                                    ToolbarItem(placement: .confirmationAction) {
+                                        Button("Done") { showSettingsSheetInSplit = false }
+                                    }
+                                }
+                        }
+                    }
+                } else {
+                    // iPhone & folded iPhone Duo — clean 3-tab Apple Voice Memos / Google Recorder architecture
+                    TabView {
+                        NavigationStack {
+                            recordingsHomeList(isSplitView: false)
+                                .navigationTitle("ReVox")
+                                .toolbar {
+                                    ToolbarItem(placement: .topBarTrailing) {
+                                        importToolsMenu
+                                    }
+                                }
+                                .safeAreaInset(edge: .bottom) {
+                                    bottomRecordDock(isSplitView: false)
+                                }
+                        }
                         .tabItem {
-                            Label(L("tab.library"), systemImage: "waveform.path.ecg")
+                            Label(L("tab.library"), systemImage: "waveform")
                         }
 
                         NavigationStack {
-                            PeopleDirectoryView(
-                                store: store,
-                                recorder: recorder,
-                                passkeyManager: passkeyManager
-                            )
+                            albumsContainerView
                         }
                         .tabItem {
-                            Label(L("tab.people"), systemImage: "person.2.fill")
+                            Label(L("tab.albums"), systemImage: "person.2.crop.square.stack")
                         }
 
                         NavigationStack {
-                            PlacesDirectoryView(
-                                store: store,
-                                recorder: recorder,
-                                passkeyManager: passkeyManager
-                            )
+                            settingsContainerView
                         }
                         .tabItem {
-                            Label(L("tab.places"), systemImage: "map.fill")
-                        }
-
-                        NavigationStack {
-                            RemoteBridgeView(
-                                server: server,
-                                stealthFaceMode: $stealthFaceMode,
-                                uiLanguageRaw: $uiLanguageRaw,
-                                speechLocaleRaw: $speechLocaleRaw
-                            )
-                        }
-                        .tabItem {
-                            Label(L("tab.remote"), systemImage: "dot.radiowaves.left.and.right")
+                            Label(L("tab.settings"), systemImage: "gearshape")
                         }
                     }
                 }
             }
+        }
+        // Focused Live Recording Studio modal sheet on iPhone when recording begins
+        .sheet(isPresented: $isLiveStudioSheetPresented) {
+            NavigationStack {
+                focusedLiveRecordingStudio(isModalSheet: true)
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showCallSheet) {
             CallRecordingSheetView(
@@ -298,7 +271,6 @@ public struct RootAdaptiveView: View {
             }
         }
         .onOpenURL { incomingURL in
-            // Supports iOS Share / Open-In directly from Apple Notes / Voice Memos (iOS 18+ Phone Call Recordings)
             guard incomingURL.isFileURL else { return }
             Task {
                 if let imported = try? await CallAudioAnalyzer.importCallAudioFile(
@@ -315,23 +287,191 @@ public struct RootAdaptiveView: View {
         }
     }
 
-    // MARK: - Live Capture & Discreet Controls View
+    // MARK: - Secondary Import Tools Menu (+)
 
-    private var liveCaptureStudioView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                // Status & posture header + 1-tap UI & Speech Language switchers (en / zh-TW / zh-CN / ja / ko + Auto)
-                HStack {
+    private var importToolsMenu: some View {
+        Menu {
+            Button {
+                showCallSheet = true
+            } label: {
+                Label(L("record.call"), systemImage: "phone.badge.waveform.fill")
+            }
+            Button {
+                showYouTubeImportSheet = true
+            } label: {
+                Label("YouTube URL Test Input", systemImage: "play.rectangle.fill")
+            }
+        } label: {
+            Label("Import", systemImage: "plus.circle")
+        }
+    }
+
+    // MARK: - Home Screen: Recordings List (Apple Voice Memos / Google Recorder Feel)
+
+    private func recordingsHomeList(isSplitView: Bool) -> some View {
+        List(selection: isSplitView ? $store.selectedSessionId : nil) {
+            if filterPersonId != nil || filterPlaceId != nil {
+                Section {
                     HStack(spacing: 8) {
-                        Circle()
-                            .fill(recorder.isRecording ? Color(red: 0.84, green: 0.23, blue: 0.18) : (server.isRunning ? Color.green : Color.secondary))
-                            .frame(width: 9, height: 9)
-                        Text(recorder.isRecording ? (recorder.isPaused ? L("record.paused") : L("record.active")) : L("record.ready"))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        if let pid = filterPersonId, let person = store.voicePeople.first(where: { $0.id == pid }) {
+                            Label(person.name, systemImage: "person.fill")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.accentColor.opacity(0.16), in: Capsule())
+                        }
+                        if let plId = filterPlaceId, let place = store.places.first(where: { $0.id == plId }) {
+                            Label(place.placeName, systemImage: "mappin")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.accentColor.opacity(0.16), in: Capsule())
+                        }
+                        Spacer()
+                        Button("Clear") {
+                            filterPersonId = nil
+                            filterPlaceId = nil
+                        }
+                        .font(.caption.weight(.semibold))
                     }
-                    Spacer()
+                }
+            }
+
+            if filteredSessions.isEmpty {
+                ContentUnavailableView(
+                    "No Recordings",
+                    systemImage: "waveform",
+                    description: Text(librarySearchQuery.isEmpty ? "Tap the red record button below to capture your first recording." : "No recordings matched \"\(librarySearchQuery)\".")
+                )
+            } else {
+                Section {
+                    ForEach(filteredSessions) { session in
+                        if isSplitView {
+                            sessionRow(session)
+                                .tag(session.id)
+                        } else {
+                            NavigationLink {
+                                SessionDetailView(session: session, recorder: recorder, store: store, passkeyManager: passkeyManager)
+                            } label: {
+                                sessionRow(session)
+                            }
+                        }
+                    }
+                    .onDelete { offsets in
+                        for idx in offsets {
+                            store.delete(id: filteredSessions[idx].id)
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .searchable(text: $librarySearchQuery, prompt: L("search.library"))
+    }
+
+    private func sessionRow(_ session: RecordingSession) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if session.isPasskeyProtected {
+                    Image(systemName: passkeyManager.isLocked(session) ? "lock.fill" : "lock.open.fill")
+                        .font(.caption)
+                        .foregroundStyle(.tint)
+                }
+                Text(session.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                Spacer()
+                Text(TimecodeFormatter.format(session.duration))
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            // Subtle Google Recorder-style acoustic activity sparkline
+            MiniActivityStripView(samples: session.activitySamples)
+                .frame(height: 14)
+
+            HStack(spacing: 8) {
+                Text(session.createdAt, style: .date)
+                    .foregroundStyle(.secondary)
+                if !session.speakers.isEmpty {
+                    Text("·")
+                        .foregroundStyle(.secondary)
+                    Text(session.participantSummary.conciseLabel)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if let loc = session.location {
+                    Label(loc.placeName, systemImage: "mappin")
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .font(.caption)
+        }
+        .padding(.vertical, 4)
+    }
+
+    // MARK: - Permanently Pinned Bottom Record Dock (Apple Voice Memos / Google Recorder Signature)
+
+    private func bottomRecordDock(isSplitView: Bool) -> some View {
+        VStack(spacing: 0) {
+            Divider()
+            if recorder.isRecording {
+                // Live recording banner when user minimizes the recording sheet to check Library
+                HStack(spacing: 12) {
+                    Button {
+                        if !isSplitView {
+                            isLiveStudioSheetPresented = true
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Circle()
+                                .fill(recorder.isPaused ? Color(red: 0.78, green: 0.48, blue: 0.10) : Color(red: 0.84, green: 0.23, blue: 0.18))
+                                .frame(width: 10, height: 10)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(TimecodeFormatter.format(recorder.elapsed, showTenths: true))
+                                    .font(.headline.monospacedDigit())
+                                Text(L("dock.recording_banner"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        if recorder.isPaused {
+                            recorder.resumeRecording()
+                        } else {
+                            recorder.pauseRecording()
+                        }
+                    } label: {
+                        Image(systemName: recorder.isPaused ? "play.fill" : "pause.fill")
+                            .font(.title3)
+                            .frame(width: 44, height: 44)
+                            .background(Color(.secondarySystemFill), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        stopAndSaveActiveRecording()
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.title3)
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(Color(red: 0.84, green: 0.23, blue: 0.18), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            } else {
+                // Iconic 3-slot thumb dock: [Language Pill] — [68pt Red Record Button] — [Stealth Dark Screen]
+                HStack {
+                    // Left: 1-tap Speech Language selector (44pt hit target)
                     Menu {
                         Section(L("record.speech_lang")) {
                             ForEach(SpeechLocaleChoice.allCases) { choice in
@@ -361,65 +501,119 @@ public struct RootAdaptiveView: View {
                             }
                         }
                     } label: {
-                        Label(
-                            speechChoice == .auto ? "Auto·\(effectiveSpeechLocale.prefix(2).uppercased())" : speechChoice.shortCode,
-                            systemImage: "globe"
-                        )
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                        VStack(spacing: 3) {
+                            Image(systemName: "globe")
+                                .font(.body.weight(.semibold))
+                            Text(speechChoice == .auto ? String(effectiveSpeechLocale.prefix(2)).uppercased() : speechChoice.shortCode)
+                                .font(.caption2.weight(.bold))
+                        }
+                        .foregroundStyle(.primary)
+                        .frame(width: 56, height: 48)
+                        .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .disabled(recorder.isRecording)
-                }
 
-                // Live visual activity track
-                ActivityTimelineView(
-                    samples: recorder.liveSamples,
-                    spikes: [],
-                    bookmarks: recorder.liveBookmarks,
-                    duration: max(15, recorder.elapsed),
-                    currentTime: recorder.elapsed,
-                    isPlaying: false,
-                    isLiveRecording: true,
-                    filter: $liveFilter,
-                    skipSilence: .constant(false),
-                    playbackRate: 1.0,
-                    onSeek: { _ in },
-                    onTogglePlay: {},
-                    onPrevSpike: {},
-                    onNextSpike: {},
-                    onCycleRate: {},
-                    onBookmark: { _ = recorder.addLiveBookmark() }
-                )
-
-                // Large crisp elapsed counter
-                HStack(alignment: .firstTextBaseline) {
-                    Text(TimecodeFormatter.format(recorder.elapsed, showTenths: true))
-                        .font(.system(.largeTitle, design: .monospaced).weight(.semibold))
                     Spacer()
-                    Text(recorder.currentActivity.label)
+
+                    // Center: Iconic 68pt Apple Voice Memos / Google Recorder Red Record Circle
+                    Button {
+                        Task {
+                            await startRecordingWithLocation()
+                            if !isSplitView {
+                                isLiveStudioSheetPresented = true
+                            }
+                        }
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .strokeBorder(Color.primary.opacity(0.22), lineWidth: 3.5)
+                                .frame(width: 68, height: 68)
+                            Circle()
+                                .fill(Color(red: 0.84, green: 0.23, blue: 0.18))
+                                .frame(width: 54, height: 54)
+                                .shadow(color: Color(red: 0.84, green: 0.23, blue: 0.18).opacity(0.35), radius: 6, y: 2)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L("record.start"))
+
+                    Spacer()
+
+                    // Right: 1-tap Dark-Screen Stealth Recording (44pt+ hit target)
+                    Button {
+                        Task {
+                            await startRecordingWithLocation()
+                            isStealthPresented = true
+                            server.broadcastSnapshot()
+                        }
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: "moon.fill")
+                                .font(.body.weight(.semibold))
+                            Text(L("dock.stealth"))
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(.primary)
+                        .frame(width: 56, height: 48)
+                        .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L("record.stealth.start"))
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
+            }
+        }
+        .background(.ultraThinMaterial)
+    }
+
+    // MARK: - Focused Full-Height Live Recording Studio (Zero Clutter, Pure Capture)
+
+    private func focusedLiveRecordingStudio(isModalSheet: Bool) -> some View {
+        VStack(spacing: 0) {
+            // Live Header Status Strip
+            HStack(spacing: 10) {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(recorder.isPaused ? Color(red: 0.78, green: 0.48, blue: 0.10) : Color(red: 0.84, green: 0.23, blue: 0.18))
+                        .frame(width: 9, height: 9)
+                    Text(recorder.isPaused ? L("record.paused") : L("record.active"))
                         .font(.subheadline.weight(.semibold))
+                }
+                Spacer()
+                Text(effectiveSpeechLocale)
+                    .font(.caption.monospacedDigit())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color(.secondarySystemFill), in: Capsule())
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+
+            // Large Crisp Monospaced Timer + Real-Time Acoustic Activity Pill
+            VStack(spacing: 8) {
+                Text(TimecodeFormatter.format(recorder.elapsed, showTenths: true))
+                    .font(.system(size: 52, weight: .semibold, design: .monospaced))
+                    .minimumScaleFactor(0.7)
+                    .lineLimit(1)
+
+                HStack(spacing: 8) {
+                    Text(recorder.currentActivity.label)
+                        .font(.caption.weight(.semibold))
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
+                        .padding(.vertical, 4)
                         .background(
                             recorder.currentActivity == .speech
                                 ? Color(red: 0.84, green: 0.23, blue: 0.18).opacity(0.18)
                                 : (recorder.currentActivity == .ambientMotion ? Color(red: 0.78, green: 0.48, blue: 0.10).opacity(0.18) : Color.secondary.opacity(0.12)),
                             in: Capsule()
                         )
-                }
 
-                if !recorder.liveSpeakers.isEmpty {
-                    HStack(spacing: 8) {
-                        Label("\(recorder.liveSpeakers.count) speakers", systemImage: "person.2.wave.2.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        ForEach(recorder.liveSpeakers) { spk in
+                    if !recorder.liveSpeakers.isEmpty {
+                        ForEach(recorder.liveSpeakers.prefix(4)) { spk in
                             Text("\(spk.id)·\(spk.voiceEstimate.shortLabel)")
                                 .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
                                 .background(
                                     recorder.currentSpeakerId == spk.id ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.14),
                                     in: Capsule()
@@ -427,211 +621,209 @@ public struct RootAdaptiveView: View {
                         }
                     }
                 }
+            }
+            .padding(.top, 18)
+            .padding(.bottom, 16)
 
-                // Live On-Device Transcript Preview
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(L("record.live_transcript"))
-                        .font(.headline)
-                    if recorder.transcriber.livePartialText.isEmpty && recorder.liveSegments.isEmpty {
-                        Text("Speech segments appear here in real time while audio is recorded safely in the background or dark screen.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .padding(14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(recorder.liveSegments) { seg in
-                                Text("\(TimecodeFormatter.format(seg.startTime)) — \(seg.text)")
+            // Clean Real-Time Acoustic Waveform Visualizer (Speech = Vermilion, Motion = Amber, Quiet = Dim)
+            LiveWaveformBarsView(samples: recorder.liveSamples)
+                .frame(height: 92)
+                .padding(.horizontal, 16)
+
+            // Google Recorder-style Live CC Transcript Feed
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label(L("record.live_transcript"), systemImage: "captions.bubble.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if !recorder.liveBookmarks.isEmpty {
+                        Label("\(recorder.liveBookmarks.count)", systemImage: "bookmark.fill")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.tint)
+                    }
+                }
+
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if recorder.liveSegments.isEmpty && recorder.transcriber.livePartialText.isEmpty {
+                                Text("Speak naturally — live captions appear here while audio records safely in the background or dark screen.")
                                     .font(.subheadline)
-                            }
-                            if !recorder.transcriber.livePartialText.isEmpty {
-                                Text(recorder.transcriber.livePartialText)
-                                    .font(.body)
-                                    .foregroundStyle(.primary)
-                            }
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                }
-
-                // Capture Audio Profile (Voice Isolation / Standard / Spatial Audio) + AirPods System Mic Mode + Geotagging + Sleep Monitor
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Label(L("record.audio_mode"), systemImage: "waveform.badge.mic")
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Button {
-                            recorder.openSystemMicrophoneModePicker()
-                        } label: {
-                            Label("Mic: \(recorder.systemMicrophoneModeLabel)", systemImage: "airpodspro")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-
-                    Picker("Capture Mode", selection: $recorder.captureMode) {
-                        ForEach(AudioCaptureMode.allCases, id: \.self) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .disabled(recorder.isRecording)
-
-                    HStack(spacing: 8) {
-                        Text(recorder.captureMode.subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(recorder.activeInputRouteName)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-
-                    Divider()
-
-                    Toggle(isOn: $locationService.isGeotaggingEnabled) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "mappin.and.ellipse")
-                                .foregroundStyle(.tint)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(L("record.tag_location"))
-                                    .font(.subheadline.weight(.medium))
-                                Text(locationService.isGeotaggingEnabled ? locationService.statusLabel : "Location metadata disabled")
-                                    .font(.caption)
                                     .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-
-                    Divider()
-
-                    // Floating PiP & Background Notification Controls (browse web / reply to messages while recording)
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Label(L("pip.title"), systemImage: "pip.enter")
-                                .font(.subheadline.weight(.semibold))
-                            Spacer()
-                            if recorder.isRecording && pipController.isSupported {
-                                Button {
-                                    pipController.togglePiP()
-                                } label: {
-                                    Label(
-                                        pipController.isPiPActive ? L("pip.close") : L("pip.float_now"),
-                                        systemImage: pipController.isPiPActive ? "pip.exit" : "pip.enter"
-                                    )
-                                    .font(.caption.weight(.semibold))
+                                    .padding(.top, 8)
+                            } else {
+                                ForEach(recorder.liveSegments) { seg in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("\(TimecodeFormatter.format(seg.startTime)) · \(seg.speakerLabel)")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                        Text(seg.text)
+                                            .font(.body)
+                                    }
+                                    .id(seg.id)
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-
-                        if pipController.isSupported {
-                            Toggle(L("pip.auto"), isOn: $pipController.isAutoPiPEnabled)
-                                .font(.caption)
-                        }
-
-                        Toggle(L("pip.notif"), isOn: $bgNotifications.isNotificationControlEnabled)
-                            .font(.caption)
-                            .onChange(of: bgNotifications.isNotificationControlEnabled) { _, enabled in
-                                if enabled { bgNotifications.requestPermissionIfNeeded() }
-                            }
-
-                        // Inline AVSampleBufferDisplayLayer host (required by iOS AVPictureInPictureController)
-                        PiPHostLayerView(controller: pipController)
-                            .frame(height: recorder.isRecording ? 86 : 1)
-                            .opacity(recorder.isRecording ? 1 : 0.01)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                }
-                .padding(12)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                // Primary capture + stealth dark-screen controls (all >= 44pt targets)
-                VStack(spacing: 12) {
-                    if recorder.isRecording {
-                        HStack(spacing: 12) {
-                            Button {
-                                if recorder.isPaused {
-                                    recorder.resumeRecording()
-                                } else {
-                                    recorder.pauseRecording()
+                                if !recorder.transcriber.livePartialText.isEmpty {
+                                    Text(recorder.transcriber.livePartialText)
+                                        .font(.title3.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .id("live-partial")
                                 }
-                            } label: {
-                                Label(recorder.isPaused ? L("record.resume") : L("record.pause"), systemImage: recorder.isPaused ? "play.fill" : "pause.fill")
-                                    .frame(maxWidth: .infinity, minHeight: 44)
                             }
-                            .buttonStyle(.bordered)
-
-                            Button {
-                                _ = recorder.addLiveBookmark()
-                            } label: {
-                                Label(L("record.bookmark"), systemImage: "bookmark.fill")
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                            }
-                            .buttonStyle(.bordered)
                         }
-
-                        Button(role: .destructive) {
-                            if let saved = recorder.stopRecording() {
-                                store.add(saved)
-                            }
-                            isStealthPresented = false
-                        } label: {
-                            Label(L("record.stop"), systemImage: "stop.fill")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity, minHeight: 50)
-                        }
-                        .buttonStyle(.borderedProminent)
-                    } else {
-                        Button {
-                            Task {
-                                await startRecordingWithLocation()
-                            }
-                        } label: {
-                            Label(L("record.start"), systemImage: "record.circle")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity, minHeight: 50)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Color(red: 0.84, green: 0.23, blue: 0.18))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-
-                    Button {
-                        Task {
-                            if !recorder.isRecording {
-                                await startRecordingWithLocation()
-                            }
-                            isStealthPresented = true
-                            server.broadcastSnapshot()
-                        }
-                    } label: {
-                        Label(recorder.isRecording ? L("record.stealth.enter") : L("record.stealth.start"), systemImage: "moon.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 48)
+                    .onChange(of: recorder.transcriber.livePartialText) { _, _ in
+                        withAnimation { proxy.scrollTo("live-partial", anchor: .bottom) }
                     }
-                    .buttonStyle(.bordered)
-                    Button {
-                        showCallSheet = true
-                    } label: {
-                        Label(L("record.call"), systemImage: "phone.badge.waveform.fill")
-                            .font(.subheadline.weight(.medium))
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.bordered)
                 }
             }
-            .padding()
+            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+
+            // Bottom Thumb Controls: [Bookmark] — [Pause / Resume] — [Stop & Save]
+            HStack(spacing: 28) {
+                Button {
+                    _ = recorder.addLiveBookmark()
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "bookmark.fill")
+                            .font(.title3)
+                            .frame(width: 52, height: 52)
+                            .background(Color(.secondarySystemFill), in: Circle())
+                        Text(L("record.bookmark"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    if recorder.isPaused {
+                        recorder.resumeRecording()
+                    } else {
+                        recorder.pauseRecording()
+                    }
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: recorder.isPaused ? "play.fill" : "pause.fill")
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 68, height: 68)
+                            .background(Color(.tertiarySystemFill), in: Circle())
+                        Text(recorder.isPaused ? L("record.resume") : L("record.pause"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    stopAndSaveActiveRecording()
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "stop.fill")
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 52, height: 52)
+                            .background(Color(red: 0.84, green: 0.23, blue: 0.18), in: Circle())
+                        Text("Done")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.vertical, 20)
         }
         .background(Color(.systemGroupedBackground))
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        recorder.openSystemMicrophoneModePicker()
+                    } label: {
+                        Label("AirPods / Mic: \(recorder.systemMicrophoneModeLabel)", systemImage: "airpodspro")
+                    }
+                } label: {
+                    Label("Mic", systemImage: "waveform.badge.mic")
+                }
+
+                if pipController.isSupported {
+                    Button {
+                        pipController.togglePiP()
+                    } label: {
+                        Label("PiP", systemImage: pipController.isPiPActive ? "pip.exit" : "pip.enter")
+                    }
+                }
+
+                Button {
+                    isLiveStudioSheetPresented = false
+                    isStealthPresented = true
+                    server.broadcastSnapshot()
+                } label: {
+                    Label(L("dock.stealth"), systemImage: "moon.fill")
+                }
+            }
+            if isModalSheet {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Hide") {
+                        isLiveStudioSheetPresented = false
+                    }
+                }
+            }
+        }
     }
 
-    // MARK: - Sessions Library List
+    // MARK: - Tab 2: Albums (People & Places Map — Google Photos for Audio)
+
+    private var albumsContainerView: some View {
+        VStack(spacing: 0) {
+            Picker("Album Mode", selection: $selectedAlbumSegment) {
+                Text(L("tab.people")).tag(0)
+                Text(L("tab.places")).tag(1)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+
+            if selectedAlbumSegment == 0 {
+                PeopleDirectoryView(
+                    store: store,
+                    recorder: recorder,
+                    passkeyManager: passkeyManager
+                )
+            } else {
+                PlacesDirectoryView(
+                    store: store,
+                    recorder: recorder,
+                    passkeyManager: passkeyManager
+                )
+            }
+        }
+        .navigationTitle(L("tab.albums"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    // MARK: - Tab 3: Consolidated Settings & Remote
+
+    private var settingsContainerView: some View {
+        RemoteBridgeView(
+            server: server,
+            recorder: recorder,
+            locationService: locationService,
+            pipController: pipController,
+            bgNotifications: bgNotifications,
+            stealthFaceMode: $stealthFaceMode,
+            uiLanguageRaw: $uiLanguageRaw,
+            speechLocaleRaw: $speechLocaleRaw
+        )
+    }
+
+    // MARK: - Recording Actions & LAN / PiP / Notification Bridge Wiring
 
     private func startRecordingWithLocation(
         title: String? = nil,
@@ -653,180 +845,16 @@ public struct RootAdaptiveView: View {
         }
     }
 
-    private func libraryListView(isSplitView: Bool) -> some View {
-        let placeSessionIds: Set<String>? = filterPlaceId.flatMap { pid in
-            store.places.first(where: { $0.id == pid }).map { Set($0.sessionIds) }
+    private func stopAndSaveActiveRecording() {
+        if let saved = recorder.stopRecording() {
+            store.add(saved)
         }
-        let visibleSessions = store.sessions.filter { session in
-            if let pid = filterPersonId, !session.speakers.contains(where: { $0.personId == pid }) {
-                return false
-            }
-            if let allowedPlaceIds = placeSessionIds, !allowedPlaceIds.contains(session.id) {
-                return false
-            }
-            return true
-        }
-
-        return List(selection: isSplitView ? $store.selectedSessionId : nil) {
-            if isSplitView {
-                Section {
-                    Button {
-                        Task {
-                            if recorder.isRecording {
-                                if let saved = recorder.stopRecording() {
-                                    store.add(saved)
-                                }
-                            } else {
-                                await startRecordingWithLocation()
-                            }
-                        }
-                    } label: {
-                        Label(
-                            recorder.isRecording ? "Stop Capture (\(TimecodeFormatter.format(recorder.elapsed)))" : "New Recording",
-                            systemImage: recorder.isRecording ? "stop.circle.fill" : "record.circle"
-                        )
-                        .foregroundStyle(Color(red: 0.84, green: 0.23, blue: 0.18))
-                        .font(.headline)
-                    }
-                }
-            }
-
-            if !store.places.isEmpty {
-                Section("Filter by Place") {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            Button {
-                                filterPlaceId = nil
-                            } label: {
-                                Text("All Places")
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(filterPlaceId == nil ? Color.accentColor : Color.secondary.opacity(0.16), in: Capsule())
-                                    .foregroundStyle(filterPlaceId == nil ? .white : .primary)
-                            }
-                            .buttonStyle(.plain)
-
-                            ForEach(store.places) { place in
-                                let active = filterPlaceId == place.id
-                                Button {
-                                    filterPlaceId = active ? nil : place.id
-                                } label: {
-                                    Label("\(place.placeName) (\(place.sessionCount))", systemImage: "mappin")
-                                        .font(.caption.weight(.medium))
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(active ? Color.accentColor : Color.secondary.opacity(0.16), in: Capsule())
-                                        .foregroundStyle(active ? .white : .primary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-            }
-
-            if !store.voicePeople.isEmpty {
-                Section("Filter by Person") {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            Button {
-                                filterPersonId = nil
-                            } label: {
-                                Text("All (\(store.sessions.count))")
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(filterPersonId == nil ? Color.accentColor : Color.secondary.opacity(0.16), in: Capsule())
-                                    .foregroundStyle(filterPersonId == nil ? .white : .primary)
-                            }
-                            .buttonStyle(.plain)
-
-                            ForEach(store.voicePeople) { person in
-                                let active = filterPersonId == person.id
-                                Button {
-                                    filterPersonId = active ? nil : person.id
-                                } label: {
-                                    Text("\(person.name) · \(person.voiceEstimate.shortLabel) (\(person.sessionCount))")
-                                        .font(.caption.weight(.medium))
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(active ? Color.accentColor : Color.secondary.opacity(0.16), in: Capsule())
-                                        .foregroundStyle(active ? .white : .primary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-            }
-
-            Section("Recordings") {
-                ForEach(visibleSessions) { session in
-                    if isSplitView {
-                        sessionRow(session)
-                            .tag(session.id)
-                    } else {
-                        NavigationLink {
-                            SessionDetailView(session: session, recorder: recorder, store: store, passkeyManager: passkeyManager)
-                        } label: {
-                            sessionRow(session)
-                        }
-                    }
-                }
-                .onDelete { offsets in
-                    for idx in offsets {
-                        store.delete(id: visibleSessions[idx].id)
-                    }
-                }
-            }
-        }
-        .listStyle(.insetGrouped)
+        isLiveStudioSheetPresented = false
+        isStealthPresented = false
+        pipController.stopPiP()
+        bgNotifications.clearActiveRecordingNotification()
+        bgNotifications.clearNowPlaying()
     }
-
-    private func sessionRow(_ session: RecordingSession) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                if session.isPasskeyProtected {
-                    Image(systemName: passkeyManager.isLocked(session) ? "lock.fill" : "lock.open.fill")
-                        .font(.caption)
-                        .foregroundStyle(.tint)
-                }
-                Text(session.title)
-                    .font(.headline)
-                    .lineLimit(1)
-                Spacer()
-                Text(TimecodeFormatter.format(session.duration))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            HStack(spacing: 8) {
-                Text("\(Int(session.speechRatio * 100))% speech")
-                    .foregroundStyle(Color(red: 0.84, green: 0.23, blue: 0.18))
-                if !session.speakers.isEmpty {
-                    Text(session.participantSummary.conciseLabel)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                if let loc = session.location {
-                    Label(loc.placeName, systemImage: "mappin")
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else {
-                    Text(session.deviceName)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .font(.caption)
-        }
-        .padding(.vertical, 3)
-    }
-
-    // MARK: - Wire LAN Bridge Callbacks
 
     private func wireBridge() {
         callMonitor.onCallStateChanged = { isOnCall in
@@ -901,13 +929,7 @@ public struct RootAdaptiveView: View {
         }
 
         bgNotifications.onStopAndSave = {
-            if let saved = recorder.stopRecording() {
-                store.add(saved)
-            }
-            isStealthPresented = false
-            pipController.stopPiP()
-            bgNotifications.clearActiveRecordingNotification()
-            bgNotifications.clearNowPlaying()
+            stopAndSaveActiveRecording()
         }
 
         bgNotifications.onRemotePlayToggle = {
@@ -975,18 +997,9 @@ public struct RootAdaptiveView: View {
             }
         }
 
-        server.sessionsProvider = {
-            store.sessions
-        }
-
-        server.peopleProvider = {
-            store.voicePeople
-        }
-
-        server.placesProvider = {
-            store.places
-        }
-
+        server.sessionsProvider = { store.sessions }
+        server.peopleProvider = { store.voicePeople }
+        server.placesProvider = { store.places }
         server.onRenamePerson = { personId, name in
             store.renamePerson(personId: personId, newName: name)
         }
@@ -1017,10 +1030,11 @@ public struct RootAdaptiveView: View {
 
         server.onStopRecording = {
             let saved = recorder.stopRecording()
-            if let saved {
-                store.add(saved)
-            }
+            if let saved { store.add(saved) }
+            isLiveStudioSheetPresented = false
             isStealthPresented = false
+            pipController.stopPiP()
+            bgNotifications.clearActiveRecordingNotification()
             server.broadcastSnapshot()
             return saved
         }
@@ -1057,5 +1071,72 @@ public struct RootAdaptiveView: View {
             let sid = sessionId ?? store.selectedSessionId ?? store.sessions.first?.id ?? ""
             return store.addBookmark(sessionId: sid, time: time, note: note)
         }
+    }
+}
+
+// MARK: - Subtle Google Recorder-Style Row Sparkline & Live Waveform Views
+
+private struct MiniActivityStripView: View {
+    let samples: [ActivitySample]
+
+    var body: some View {
+        Canvas { ctx, size in
+            let count = 48
+            guard !samples.isEmpty else { return }
+            let barW = max(1.5, (size.width - CGFloat(count - 1) * 1.5) / CGFloat(count))
+            for i in 0..<count {
+                let sampleIdx = min(samples.count - 1, Int(Double(i) / Double(count) * Double(samples.count)))
+                let sample = samples[sampleIdx]
+                let h = max(2.5, size.height * CGFloat(sample.level))
+                let x = CGFloat(i) * (barW + 1.5)
+                let y = (size.height - h) / 2
+                let color: Color
+                switch sample.kind {
+                case .speech: color = Color(red: 0.84, green: 0.23, blue: 0.18).opacity(0.85)
+                case .ambientMotion: color = Color(red: 0.78, green: 0.48, blue: 0.10).opacity(0.80)
+                case .quiet: color = Color.secondary.opacity(0.28)
+                }
+                ctx.fill(
+                    Path(roundedRect: CGRect(x: x, y: y, width: barW, height: h), cornerRadius: 1),
+                    with: .color(color)
+                )
+            }
+        }
+    }
+}
+
+private struct LiveWaveformBarsView: View {
+    let samples: [ActivitySample]
+
+    var body: some View {
+        Canvas { ctx, size in
+            let barCount = 56
+            let recent = Array(samples.suffix(barCount))
+            let gap: CGFloat = 3
+            let barW = max(2, (size.width - gap * CGFloat(barCount - 1)) / CGFloat(barCount))
+
+            for i in 0..<barCount {
+                let offset = barCount - recent.count
+                let sample: ActivitySample? = i >= offset ? recent[i - offset] : nil
+                let lvl = CGFloat(sample?.level ?? 0.06)
+                let h = max(5, size.height * min(1.0, lvl))
+                let x = CGFloat(i) * (barW + gap)
+                let y = (size.height - h) / 2
+
+                let color: Color
+                switch sample?.kind {
+                case .speech: color = Color(red: 0.84, green: 0.23, blue: 0.18)
+                case .ambientMotion: color = Color(red: 0.78, green: 0.48, blue: 0.10)
+                default: color = Color.secondary.opacity(0.32)
+                }
+                ctx.fill(
+                    Path(roundedRect: CGRect(x: x, y: y, width: barW, height: h), cornerRadius: 2),
+                    with: .color(color)
+                )
+            }
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }

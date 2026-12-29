@@ -97,10 +97,7 @@ import {
 import { scanSessionSleepBreathing } from "@/lib/sleepBreathingAnalyzer"
 import { WebPiPMonitor, isBrowserPiPSupported } from "@/lib/webPipMonitor"
 import { cn } from "@/lib/utils"
-import {
-  formatVoiceGenderLabel,
-  summarizeParticipants,
-} from "@/lib/voiceDiarizer"
+import { summarizeParticipants } from "@/lib/voiceDiarizer"
 import { reconcileVoicePeople } from "@/lib/voicePersonRegistry"
 import {
   buildYouTubeTestSession,
@@ -147,6 +144,8 @@ export function App() {
     React.useState<SpeechLocaleChoice>("auto")
   const [showCCSubtitles, setShowCCSubtitles] = React.useState(true)
   const [isScanningSleep, setIsScanningSleep] = React.useState(false)
+  const [showRailCaptureOptions, setShowRailCaptureOptions] =
+    React.useState(false)
   const [isPipActive, setIsPipActive] = React.useState(false)
   const pipMonitorRef = React.useRef<WebPiPMonitor | null>(null)
   const effectiveSpeechLocale = React.useMemo(
@@ -1167,7 +1166,7 @@ export function App() {
           <div className="flex gap-2">
             <Button
               variant="destructive"
-              size="sm"
+              size="lg"
               className="flex-1"
               onClick={() => handleControlRecording("stop")}
             >
@@ -1176,7 +1175,7 @@ export function App() {
             </Button>
             <Button
               variant="secondary"
-              size="sm"
+              size="lg"
               onClick={() =>
                 handleControlRecording(isPaused ? "resume" : "pause")
               }
@@ -1188,8 +1187,8 @@ export function App() {
         ) : (
           <Button
             variant="destructive"
-            size="sm"
-            className="w-full justify-center"
+            size="lg"
+            className="w-full justify-center font-semibold"
             onClick={() => handleControlRecording("start")}
           >
             <CircleDotIcon data-icon="inline-start" />
@@ -1199,168 +1198,126 @@ export function App() {
           </Button>
         )}
 
-        <Button
-          variant="outline"
-          size="sm"
-          className="w-full justify-between"
-          onClick={() => handleToggleStealth(!isStealthActive)}
-        >
-          <span className="flex items-center gap-2">
-            <EyeOffIcon className="size-3.5" />
-            {t("rail.stealth", uiLanguage)}
-          </span>
-          <span className="tabular-tc text-[11px]">
-            {isStealthActive ? "ON" : "OFF"}
-          </span>
-        </Button>
-
-        <YouTubeImportDialog onImportSession={handleImportYouTubeSession} />
-        <CallImportDialog onImportedCall={handleImportCallSession} />
-
-        <div className="flex flex-col gap-1 pt-1">
-          <span className="text-[11px] font-medium text-sidebar-foreground/70">
-            {t("rail.mic_profile", uiLanguage)}
-          </span>
-          <ToggleGroup
-            value={[captureMode]}
-            onValueChange={(vals) => {
-              const first = vals[0] as AudioCaptureMode | undefined
-              if (first) setCaptureMode(first)
-            }}
-            size="sm"
+        <div className="flex items-center gap-1.5">
+          <Button
             variant="outline"
-            className="w-full"
-            aria-label="Select microphone capture profile"
+            size="sm"
+            className="flex-1 justify-between"
+            onClick={() => handleToggleStealth(!isStealthActive)}
           >
-            <ToggleGroupItem value="voice_isolation" className="flex-1 text-[11px]">
-              Voice
-            </ToggleGroupItem>
-            <ToggleGroupItem value="standard" className="flex-1 text-[11px]">
-              Std
-            </ToggleGroupItem>
-            <ToggleGroupItem value="spatial_audio" className="flex-1 text-[11px]">
-              Spatial
-            </ToggleGroupItem>
-          </ToggleGroup>
+            <span className="flex items-center gap-1.5 truncate">
+              <EyeOffIcon className="size-3.5 shrink-0" />
+              <span className="truncate">{t("rail.stealth", uiLanguage)}</span>
+            </span>
+            <span className="tabular-tc text-[11px]">
+              {isStealthActive ? "ON" : "OFF"}
+            </span>
+          </Button>
+          <Button
+            variant="outline"
+            size="icon-sm"
+            onClick={() => setShowRailCaptureOptions((v) => !v)}
+            aria-label="Toggle capture options and audio import"
+            title="Capture options & import"
+          >
+            <SlidersHorizontalIcon />
+          </Button>
         </div>
 
-        <div className="flex flex-col gap-1 pt-1">
-          <div className="flex items-center justify-between text-[11px] text-sidebar-foreground/70">
-            <span className="font-medium">
-              {t("rail.speech_lang", uiLanguage)}
-            </span>
-            <span className="tabular-tc text-[10px]">
-              {effectiveSpeechLocale}
-            </span>
+        {showRailCaptureOptions ? (
+          <div className="flex flex-col gap-2 rounded-md border border-sidebar-border bg-sidebar-accent/40 p-2.5">
+            <YouTubeImportDialog
+              onImportSession={handleImportYouTubeSession}
+            />
+            <CallImportDialog onImportedCall={handleImportCallSession} />
+
+            <div className="flex flex-col gap-1 pt-0.5">
+              <span className="text-[11px] font-medium text-sidebar-foreground/70">
+                {t("rail.mic_profile", uiLanguage)}
+              </span>
+              <ToggleGroup
+                value={[captureMode]}
+                onValueChange={(vals) => {
+                  const first = vals[0] as AudioCaptureMode | undefined
+                  if (first) setCaptureMode(first)
+                }}
+                size="sm"
+                variant="outline"
+                className="w-full"
+                aria-label="Select microphone capture profile"
+              >
+                <ToggleGroupItem
+                  value="voice_isolation"
+                  className="flex-1 text-[11px]"
+                >
+                  Voice
+                </ToggleGroupItem>
+                <ToggleGroupItem value="standard" className="flex-1 text-[11px]">
+                  Std
+                </ToggleGroupItem>
+                <ToggleGroupItem
+                  value="spatial_audio"
+                  className="flex-1 text-[11px]"
+                >
+                  Spatial
+                </ToggleGroupItem>
+              </ToggleGroup>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between text-[11px] text-sidebar-foreground/70">
+                <span className="font-medium">
+                  {t("rail.speech_lang", uiLanguage)}
+                </span>
+                <span className="tabular-tc text-[10px]">
+                  {effectiveSpeechLocale}
+                </span>
+              </div>
+              <Select
+                value={speechLocaleChoice}
+                onValueChange={(val) => {
+                  if (val) setSpeechLocaleChoice(val as SpeechLocaleChoice)
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-full"
+                  aria-label="Select speech recognition language"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {SPEECH_LOCALE_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
           </div>
-          <Select
-            value={speechLocaleChoice}
-            onValueChange={(val) => {
-              if (val) setSpeechLocaleChoice(val as SpeechLocaleChoice)
-            }}
-          >
-            <SelectTrigger
-              size="sm"
-              className="w-full"
-              aria-label="Select speech recognition language"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {SPEECH_LOCALE_OPTIONS.map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </div>
+        ) : null}
       </div>
 
-      {places.length > 0 ? (
-        <div className="flex flex-col gap-1.5 border-b border-sidebar-border px-3 py-2.5">
-          <div className="flex items-center justify-between text-[11px] text-sidebar-foreground/65">
-            <span className="flex items-center gap-1.5 font-medium">
-              <MapPinIcon className="size-3" />
-              {t("rail.filter_places", uiLanguage)}
-            </span>
-            {filterPlaceId ? (
-              <button
-                type="button"
-                onClick={() => setFilterPlaceId(null)}
-                className="underline hover:text-sidebar-foreground"
-              >
-                {t("rail.clear", uiLanguage)}
-              </button>
-            ) : null}
-          </div>
-          <div className="flex flex-wrap gap-1">
-            {places.map((place) => {
-              const active = filterPlaceId === place.id
-              return (
-                <button
-                  key={place.id}
-                  type="button"
-                  onClick={() =>
-                    setFilterPlaceId(active ? null : place.id)
-                  }
-                  className={cn(
-                    "rounded px-2 py-1 text-[11px] font-medium transition-colors",
-                    active
-                      ? "bg-primary text-primary-foreground"
-                      : "bg-sidebar-accent text-sidebar-foreground/85 hover:text-sidebar-foreground"
-                  )}
-                >
-                  {place.placeName} ({place.sessionIds.length})
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      ) : null}
-
-      {voicePeople.length > 0 ? (
-        <div className="flex flex-col gap-1.5 border-b border-sidebar-border px-3 py-2.5">
-          <div className="flex items-center justify-between text-[11px] text-sidebar-foreground/65">
-            <span className="flex items-center gap-1.5 font-medium">
-              <UsersIcon className="size-3" />
-              Filter by Person
-            </span>
-            {filterPersonId ? (
-              <button
-                type="button"
-                onClick={() => setFilterPersonId(null)}
-                className="underline hover:text-sidebar-foreground"
-              >
-                Clear
-              </button>
-            ) : null}
-          </div>
-          <div className="flex flex-wrap gap-1">
-            {voicePeople.map((person) => {
-              const active = filterPersonId === person.id
-              return (
-                <button
-                  key={person.id}
-                  type="button"
-                  onClick={() =>
-                    setFilterPersonId(active ? null : person.id)
-                  }
-                  className={cn(
-                    "rounded px-2 py-1 text-[11px] font-medium transition-colors",
-                    active
-                      ? "bg-primary text-primary-foreground"
-                      : "bg-sidebar-accent text-sidebar-foreground/85 hover:text-sidebar-foreground"
-                  )}
-                >
-                  {person.name} · {formatVoiceGenderLabel(person.voiceEstimate)}{" "}
-                  ({person.sessionIds.length})
-                </button>
-              )
-            })}
-          </div>
+      {filterPersonId || filterPlaceId ? (
+        <div className="flex items-center justify-between gap-2 border-b border-sidebar-border px-3 py-2 text-[11px]">
+          <span className="truncate text-sidebar-foreground/80">
+            {filterPersonId
+              ? voicePeople.find((p) => p.id === filterPersonId)?.name
+              : places.find((p) => p.id === filterPlaceId)?.placeName}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setFilterPersonId(null)
+              setFilterPlaceId(null)
+            }}
+            className="shrink-0 underline hover:text-sidebar-foreground"
+          >
+            {t("rail.clear", uiLanguage)}
+          </button>
         </div>
       ) : null}
 

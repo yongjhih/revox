@@ -3,8 +3,14 @@ import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UIKit
 
+/// Consolidated Settings, Audio/AirPods, PiP, Language, LAN Remote & MCP Pages view
+/// so the main Recordings screen stays completely uncluttered like Apple Voice Memos / Google Recorder.
 public struct RemoteBridgeView: View {
     @ObservedObject var server: LANRemoteServer
+    @ObservedObject var recorder: AudioRecorderEngine
+    @ObservedObject var locationService: LocationCaptureService
+    @ObservedObject var pipController: RecordingPiPController
+    @ObservedObject var bgNotifications: BackgroundNotificationController
     @Binding var stealthFaceMode: StealthFaceMode
     @Binding var uiLanguageRaw: String
     @Binding var speechLocaleRaw: String
@@ -12,8 +18,73 @@ public struct RemoteBridgeView: View {
     private let context = CIContext()
     private let qrFilter = CIFilter.qrCodeGenerator()
 
+    private var uiLanguage: AppUILanguage {
+        AppUILanguage(rawValue: uiLanguageRaw) ?? .auto
+    }
+
+    private func L(_ key: String) -> String {
+        ReVoxL10n.text(key, language: uiLanguage)
+    }
+
     public var body: some View {
         Form {
+            Section(L("record.audio_mode")) {
+                Picker("Capture Mode", selection: $recorder.captureMode) {
+                    ForEach(AudioCaptureMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(recorder.isRecording)
+
+                LabeledContent("Active Input") {
+                    Text(recorder.activeInputRouteName)
+                        .foregroundStyle(.secondary)
+                }
+
+                Button {
+                    recorder.openSystemMicrophoneModePicker()
+                } label: {
+                    LabeledContent("AirPods / System Mic Mode") {
+                        Label(recorder.systemMicrophoneModeLabel, systemImage: "airpodspro")
+                            .font(.subheadline.weight(.medium))
+                    }
+                }
+
+                Toggle(L("record.tag_location"), isOn: $locationService.isGeotaggingEnabled)
+            }
+
+            Section("Language & Speech") {
+                Picker(L("record.ui_lang"), selection: $uiLanguageRaw) {
+                    ForEach(AppUILanguage.allCases) { lang in
+                        Text(lang.displayName).tag(lang.rawValue)
+                    }
+                }
+
+                Picker(L("record.speech_lang"), selection: $speechLocaleRaw) {
+                    ForEach(SpeechLocaleChoice.allCases) { loc in
+                        Text(loc.displayName).tag(loc.rawValue)
+                    }
+                }
+            }
+
+            Section(L("pip.title")) {
+                Picker("Dark-Screen Face", selection: $stealthFaceMode) {
+                    ForEach(StealthFaceMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+
+                if pipController.isSupported {
+                    Toggle(L("pip.auto"), isOn: $pipController.isAutoPiPEnabled)
+                }
+
+                Toggle(L("pip.notif"), isOn: $bgNotifications.isNotificationControlEnabled)
+                    .onChange(of: bgNotifications.isNotificationControlEnabled) { _, enabled in
+                        if enabled { bgNotifications.requestPermissionIfNeeded() }
+                    }
+            }
+
             Section("LAN Remote & Webapp Bridge") {
                 Toggle("Enable LAN Server (_revox._tcp)", isOn: Binding(
                     get: { server.isRunning },
@@ -97,26 +168,6 @@ public struct RemoteBridgeView: View {
                 }
             }
 
-            Section("Language, Stealth & Speech Recognition") {
-                Picker("App UI Language", selection: $uiLanguageRaw) {
-                    ForEach(AppUILanguage.allCases) { lang in
-                        Text(lang.displayName).tag(lang.rawValue)
-                    }
-                }
-
-                Picker("Speech Recognition", selection: $speechLocaleRaw) {
-                    ForEach(SpeechLocaleChoice.allCases) { loc in
-                        Text(loc.displayName).tag(loc.rawValue)
-                    }
-                }
-
-                Picker("Dark-Screen Face", selection: $stealthFaceMode) {
-                    ForEach(StealthFaceMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
-                    }
-                }
-            }
-
             Section("MCP Pages Integration") {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Control ReVox from Claude Code or Antigravity via MCP Pages:")
@@ -131,7 +182,7 @@ public struct RemoteBridgeView: View {
                 }
             }
         }
-        .navigationTitle("Remote & MCP")
+        .navigationTitle(L("tab.settings"))
     }
 
     private func makeQRImage(from text: String) -> UIImage? {
