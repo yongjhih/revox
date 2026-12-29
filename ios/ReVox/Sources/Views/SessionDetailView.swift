@@ -236,6 +236,12 @@ public struct SessionDetailView: View {
                         .padding(.vertical, 3)
                         .background(Color.accentColor.opacity(0.14), in: Capsule())
 
+                        Text(session.localeIdentifier)
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(.secondary.opacity(0.14), in: Capsule())
+
                         if session.isPasskeyProtected {
                             Label("Passkey Unlocked", systemImage: "lock.open.fill")
                                 .font(.caption.weight(.semibold))
@@ -325,7 +331,10 @@ public struct SessionDetailView: View {
                                 videoId: videoId,
                                 seekTrigger: ytSeekTrigger,
                                 seekSeconds: activePlaybackTime,
-                                isPlaying: isPlayingThisSession
+                                isPlaying: isPlayingThisSession,
+                                onTimeUpdate: { time, playing in
+                                    recorder.syncExternalPlaybackTime(time, isPlaying: playing, for: session)
+                                }
                             )
                             .frame(height: 205)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))

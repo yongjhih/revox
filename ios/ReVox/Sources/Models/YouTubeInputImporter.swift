@@ -28,33 +28,115 @@ public enum YouTubeInputImporter {
     public static let presets: [YouTubeTestPreset] = [
         YouTubeTestPreset(
             id: "yt-google-io",
-            label: "Google Keynote (Google I/O '24) — Real Excerpt",
+            label: "Google Keynote (Google I/O '24) — Official CC Timeline",
             url: "https://www.youtube.com/watch?v=XEzRZ35urlk&t=107s",
             title: "Google Keynote (Google I/O ‘24)",
             channel: "Google",
-            duration: 240,
+            duration: 185,
             sampleTranscript: """
-            0:00 [Cheers and Applause]
-            0:01 >>WOMAN: Google's ambitions in artificial intelligence.
-            0:03 >>MAN: Google launches Gemini, the generative AI. And it's completely changing the way we work.
-            1:47 >>SUNDAR PICHAI: Hi, everyone. Good morning. Welcome to Google I/O. It's great to have all of you with us.
-            2:00 >>SUNDAR PICHAI: We have a few thousand developers with us here today at Shoreline. Millions more are joining virtually around the world. Thanks to everyone for being here.
-            2:18 [Cheers and Applause]
+            00:00.000 --> 00:01.520
+            [Cheers and Applause]
+            >>WOMAN: Google's ambitions in
+
+            00:01.520 --> 00:03.880
+            artificial intelligence.
+            >>MAN: Google launches Gemini,
+
+            00:03.880 --> 00:06.480
+            the generative AI.
+            >> And it's completely changing
+
+            00:06.480 --> 00:09.760
+            the way we work.
+            >> You know, a lot has happened in a year.
+
+            01:47.480 --> 01:56.098
+            >>SUNDAR PICHAI: Hi, everyone. Good morning.
+
+            01:56.098 --> 01:57.280
+            [Cheers and Applause]
+            Welcome to Google I/O.
+
+            01:57.280 --> 02:00.840
+            It's great to have all of you with us. We have a few thousand
+
+            02:00.840 --> 02:03.800
+            developers with us here today at Shoreline.
+
+            02:03.800 --> 02:06.560
+            Millions more are joining virtually around the world.
+
+            02:06.560 --> 02:09.120
+            Thanks to everyone for being here.
+
+            02:09.120 --> 02:13.800
+            For those of you who haven't seen I/O before, it's basically Google's version of the Eras Tour,
+
+            02:13.800 --> 02:16.500
+            but with fewer costume changes.
+
+            02:16.500 --> 02:20.400
+            At Google, though, we are fully in our Gemini era.
+
+            02:20.400 --> 02:25.200
+            Before we get into it, I want to reflect on this moment we're in.
+
+            02:25.200 --> 02:32.100
+            We've been investing in AI for more than a decade, and innovating at every layer of the stack:
+
+            02:32.100 --> 02:36.200
+            Research, product, infrastructure. We're going to talk about it all today.
+
+            02:36.200 --> 02:41.500
+            Still, we are in the early days of the AI platform shift.
             """
         ),
         YouTubeTestPreset(
-            id: "yt-ted-talk",
-            label: "TED Talk — Clean Speech Cadence",
-            url: "https://www.youtube.com/watch?v=8S0FDjFBj8o",
-            title: "Public Speaking Cadence Test (YouTube)",
-            channel: "TED",
-            duration: 165,
+            id: "yt-gemini-demo",
+            label: "Hands-on with Gemini — Official CC Timeline",
+            url: "https://www.youtube.com/watch?v=UIZAiXYceBI&t=17s",
+            title: "Hands-on with Gemini: Interacting with multimodal AI",
+            channel: "Google",
+            duration: 75,
             sampleTranscript: """
-            0:06 Speaker A: Good evening. Notice how natural pauses between ideas create clear quiet floors on the acoustic timeline.
-            0:38 [Audience reaction and room ambiance]
-            0:46 Speaker A: When you toggle Skip Silence during playback, ReVox jumps cleanly from one spoken phrase straight to the next.
-            1:24 Speaker A: You can also lock sensitive interview recordings individually with a Passkey before anyone can listen.
-            2:02 [Closing applause]
+            00:17.417 --> 00:19.579
+            >>MAN: All right. Testing Gemini.
+
+            00:19.579 --> 00:22.273
+            Here we go. Tell me what you see.
+
+            00:22.273 --> 00:24.842
+            >>GEMINI: I see you placing a piece of paper on the table.
+
+            00:26.311 --> 00:27.885
+            I see a squiggly line.
+
+            00:29.054 --> 00:30.122
+            >>MAN: What about now?
+
+            00:30.122 --> 00:34.659
+            >>GEMINI: The contour lines are smooth and flowing with no sharp angles or jagged edges.
+
+            00:36.952 --> 00:38.621
+            It looks like a bird to me.
+
+            00:38.689 --> 00:40.440
+            >>MAN: Hmm, what if I add this?
+
+            00:41.467 --> 00:45.748
+            >>GEMINI: The bird is swimming in the water. It has a long neck and beak. It is a duck.
+
+            00:45.840 --> 00:46.648
+            >>MAN: Yes!
+
+            00:46.821 --> 00:52.994
+            >>GEMINI: A duck is a type of waterfowl in the family Anatidae. Ducks are closely related to geese and swans.
+
+            00:53.212 --> 00:57.112
+            The duck appears to be blue. This is not a common color for ducks.
+
+            00:57.500 --> 01:06.234
+            However, there are some breeds of blue ducks. It is more common for ducks to be brown, black or white.
             """
         ),
         YouTubeTestPreset(

@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import CoreMedia
 import Foundation
 import os
@@ -55,6 +55,62 @@ public final class SpeechTranscriber: ObservableObject {
     private var currentTaskToken: UUID = UUID()
 
     public var onSegmentCommitted: ((TranscriptSegment) -> Void)?
+    /// Returns the exact hardware recording clock (`AudioRecorderEngine.elapsed`) so language hot-swaps never drift.
+    public var currentElapsedProvider: (() -> Double)?
+    /// Fired when `Auto` live detection switches language so garbled wrong-language live segments can be pruned.
+    public var onLanguageHotSwapped: ((String) -> Void)?
+
+    /// Pre-reserves & pre-downloads iOS 26+ `Speech.SpeechAnalyzer` assets for the priority locales
+    /// (e.g. UI language + English) at app launch so both live capture and post-recording refinement
+    /// run natively on-device without falling back to legacy `SFSpeechRecognizer`.
+    public static func prepareAssets(for locales: [String]) async {
+        guard #available(iOS 26.0, macOS 26.0, *), Speech.SpeechTranscriber.isAvailable else { return }
+        for locId in locales.prefix(2) {
+            guard let resolved = await Speech.SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: locId)) else {
+                continue
+            }
+            _ = await ensureLocaleAssetInstalled(resolved: resolved, waitForDownload: false)
+        }
+    }
+
+    @available(iOS 26.0, macOS 26.0, *)
+    private static func ensureLocaleAssetInstalled(resolved: Locale, waitForDownload: Bool) async -> Bool {
+        // Reserve locale in AssetInventory first (required on iOS 26+ to prevent SFSpeechError.assetLocaleNotAllocated)
+        let reserved = await Speech.AssetInventory.reservedLocales
+        let alreadyReserved = reserved.contains(where: { $0.identifier == resolved.identifier })
+        if !alreadyReserved {
+            if reserved.count >= Speech.AssetInventory.maximumReservedLocales, let oldest = reserved.last {
+                _ = await Speech.AssetInventory.release(reservedLocale: oldest)
+            }
+            _ = try? await Speech.AssetInventory.reserve(locale: resolved)
+        }
+
+        let probeModule = Speech.SpeechTranscriber(
+            locale: resolved,
+            transcriptionOptions: [],
+            reportingOptions: [],
+            attributeOptions: [.audioTimeRange, .transcriptionConfidence]
+        )
+        let status = await Speech.AssetInventory.status(forModules: [probeModule])
+        if status == .installed {
+            return true
+        }
+        if let req = try? await Speech.AssetInventory.assetInstallationRequest(supporting: [probeModule]) {
+            if waitForDownload {
+                do {
+                    try await req.downloadAndInstall()
+                    return await Speech.AssetInventory.status(forModules: [probeModule]) == .installed
+                } catch {
+                    return false
+                }
+            } else {
+                Task.detached(priority: .utility) {
+                    try? await req.downloadAndInstall()
+                }
+            }
+        }
+        return false
+    }
 
     public init(localeIdentifier: String = "zh-TW") {
         self.localeIdentifier = localeIdentifier
@@ -99,7 +155,7 @@ public final class SpeechTranscriber: ObservableObject {
         let token = UUID()
         currentTaskToken = token
 
-        if #available(iOS 26.0, *), Speech.SpeechTranscriber.isAvailable {
+        if #available(iOS 26.0, macOS 26.0, *), Speech.SpeechTranscriber.isAvailable {
             startModernLiveAnalyzer(baseTime: startTime, token: token)
         } else {
             startLegacyRecognitionTask(baseTime: startTime, token: token)
@@ -149,7 +205,7 @@ public final class SpeechTranscriber: ObservableObject {
 
     // MARK: - iOS 26+ Live SpeechAnalyzer Engine
 
-    @available(iOS 26.0, *)
+    @available(iOS 26.0, macOS 26.0, *)
     private func startModernLiveAnalyzer(baseTime: Double, token: UUID) {
         let requestedLocale = Locale(identifier: localeIdentifier)
         let activeLocaleId = localeIdentifier
@@ -167,24 +223,19 @@ public final class SpeechTranscriber: ObservableObject {
                 return
             }
 
+            // Ensure locale is reserved & installed on iOS 26+; if still downloading, start download and use legacy right away
+            let ready = await Self.ensureLocaleAssetInstalled(resolved: resolvedLocale, waitForDownload: false)
+            if !ready {
+                await self.fallbackToLegacyIfActive(baseTime: baseTime, token: token)
+                return
+            }
+
             let module = Speech.SpeechTranscriber(
                 locale: resolvedLocale,
                 transcriptionOptions: [],
                 reportingOptions: [.volatileResults],
                 attributeOptions: [.audioTimeRange, .transcriptionConfidence]
             )
-
-            // Ensure model asset is ready; if not yet installed, start download in background & use legacy right away
-            let assetStatus = await Speech.AssetInventory.status(forModules: [module])
-            if assetStatus != .installed {
-                if let installReq = try? await Speech.AssetInventory.assetInstallationRequest(supporting: [module]) {
-                    Task.detached(priority: .utility) {
-                        try? await installReq.downloadAndInstall()
-                    }
-                }
-                await self.fallbackToLegacyIfActive(baseTime: baseTime, token: token)
-                return
-            }
 
             guard let targetFormat = await Speech.SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]) else {
                 await self.fallbackToLegacyIfActive(baseTime: baseTime, token: token)
@@ -307,10 +358,13 @@ public final class SpeechTranscriber: ObservableObject {
         liveSampleConfidences = []
         livePartialText = ""
         configureRecognizer(localeIdentifier: alternate, autoDetect: true, candidateLocales: candidateLocales)
+        onLanguageHotSwapped?(alternate)
 
+        let anchoredElapsed = currentElapsedProvider?() ?? currentElapsed
         let nextToken = UUID()
         currentTaskToken = nextToken
-        sessionBaseTime = currentElapsed
+        sessionBaseTime = anchoredElapsed
+        lastLiveActivityTime = anchoredElapsed
 
         // Tear down previous engine cleanly before launching alternate locale
         if let bridge = streamBridgeLock.withLock({ b -> AudioStreamBridge? in
@@ -329,10 +383,10 @@ public final class SpeechTranscriber: ObservableObject {
         task?.cancel()
         task = nil
 
-        if #available(iOS 26.0, *), Speech.SpeechTranscriber.isAvailable {
-            startModernLiveAnalyzer(baseTime: currentElapsed, token: nextToken)
+        if #available(iOS 26.0, macOS 26.0, *), Speech.SpeechTranscriber.isAvailable {
+            startModernLiveAnalyzer(baseTime: anchoredElapsed, token: nextToken)
         } else {
-            startLegacyRecognitionTask(baseTime: currentElapsed, token: nextToken)
+            startLegacyRecognitionTask(baseTime: anchoredElapsed, token: nextToken)
         }
     }
 
@@ -634,7 +688,7 @@ public final class SpeechTranscriber: ObservableObject {
         speakers: [SpeakerProfile]
     ) async -> FileTranscriptionResult {
         // 1. Prefer iOS 26+ Speech.SpeechAnalyzer (vastly higher accuracy, native long-form, no 60s cap)
-        if #available(iOS 26.0, *), Speech.SpeechTranscriber.isAvailable {
+        if #available(iOS 26.0, macOS 26.0, *), Speech.SpeechTranscriber.isAvailable {
             if let modern = await runModernFileTranscription(
                 url: url,
                 localeIdentifier: localeIdentifier,
@@ -645,7 +699,7 @@ public final class SpeechTranscriber: ObservableObject {
             }
         }
 
-        // 2. Graceful fallback to legacy SFSpeechRecognizer (on-device first, then server-assisted)
+        // 2. Graceful fallback to chunked legacy SFSpeechRecognizer (handles >60s recordings without truncation)
         guard SFSpeechRecognizer.authorizationStatus() == .authorized,
               let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)),
               recognizer.isAvailable else {
@@ -653,7 +707,7 @@ public final class SpeechTranscriber: ObservableObject {
         }
 
         if recognizer.supportsOnDeviceRecognition {
-            let local = await runLegacyURLRecognition(
+            let local = await runChunkedLegacyURLRecognition(
                 recognizer: recognizer,
                 url: url,
                 localeIdentifier: localeIdentifier,
@@ -666,7 +720,7 @@ public final class SpeechTranscriber: ObservableObject {
             }
         }
 
-        return await runLegacyURLRecognition(
+        return await runChunkedLegacyURLRecognition(
             recognizer: recognizer,
             url: url,
             localeIdentifier: localeIdentifier,
@@ -676,7 +730,7 @@ public final class SpeechTranscriber: ObservableObject {
         )
     }
 
-    @available(iOS 26.0, *)
+    @available(iOS 26.0, macOS 26.0, *)
     private static func runModernFileTranscription(
         url: URL,
         localeIdentifier: String,
@@ -688,23 +742,15 @@ public final class SpeechTranscriber: ObservableObject {
             return nil
         }
 
+        let installed = await ensureLocaleAssetInstalled(resolved: resolved, waitForDownload: true)
+        guard installed else { return nil }
+
         let module = Speech.SpeechTranscriber(
             locale: resolved,
             transcriptionOptions: [],
             reportingOptions: [],
             attributeOptions: [.audioTimeRange, .transcriptionConfidence]
         )
-
-        let status = await Speech.AssetInventory.status(forModules: [module])
-        if status != .installed {
-            do {
-                if let req = try await Speech.AssetInventory.assetInstallationRequest(supporting: [module]) {
-                    try await req.downloadAndInstall()
-                }
-            } catch {
-                return nil
-            }
-        }
 
         do {
             let audioFile = try AVAudioFile(forReading: url)
@@ -759,7 +805,7 @@ public final class SpeechTranscriber: ObservableObject {
 
     // MARK: - AttributedString -> Time-Indexed CC Subtitle Segments (iOS 26+)
 
-    @available(iOS 26.0, *)
+    @available(iOS 26.0, macOS 26.0, *)
     nonisolated private static func extractConfidences(from attributed: AttributedString) -> [Double] {
         var confs: [Double] = []
         for run in attributed.runs {
@@ -770,7 +816,7 @@ public final class SpeechTranscriber: ObservableObject {
         return confs
     }
 
-    @available(iOS 26.0, *)
+    @available(iOS 26.0, macOS 26.0, *)
     nonisolated private static func buildSegments(
         from attributed: AttributedString,
         fallbackRange: CMTimeRange,
@@ -851,7 +897,7 @@ public final class SpeechTranscriber: ObservableObject {
                 let endsSentence = prevTrimmed.last.map { ".?!。？！".contains($0) } ?? false
                 let endsClause = prevTrimmed.last.map { ",，;；".contains($0) } ?? false
 
-                if gap >= 1.15 || (endsSentence && elapsed >= 2.2) || (endsClause && elapsed >= 7.5) || elapsed >= 11.0 {
+                if gap >= 0.65 || (endsSentence && elapsed >= 0.7) || (endsClause && elapsed >= 4.5) || elapsed >= 7.0 {
                     flushChunk()
                 }
             }
@@ -936,11 +982,108 @@ public final class SpeechTranscriber: ObservableObject {
         return tempURL
     }
 
-    // MARK: - Legacy SFSpeechRecognizer File Recognition Fallback
+    // MARK: - Legacy SFSpeechRecognizer File Recognition Fallback (Chunked for >50s files)
+
+    private static func runChunkedLegacyURLRecognition(
+        recognizer: SFSpeechRecognizer,
+        url: URL,
+        localeIdentifier: String,
+        requireOnDevice: Bool,
+        activitySamples: [ActivitySample],
+        speakers: [SpeakerProfile]
+    ) async -> FileTranscriptionResult {
+        let totalDuration = fileDurationSeconds(url: url)
+        if totalDuration <= 50.0 {
+            return await runLegacyURLRecognition(
+                recognizer: recognizer,
+                url: url,
+                timeOffset: 0,
+                localeIdentifier: localeIdentifier,
+                requireOnDevice: requireOnDevice,
+                activitySamples: activitySamples,
+                speakers: speakers
+            )
+        }
+
+        // Legacy SFSpeechURLRecognitionRequest caps/truncates near ~60s on iOS; slice into 45s windows cleanly.
+        let chunkLen = 45.0
+        var offset = 0.0
+        var allSegments: [TranscriptSegment] = []
+        var confSum = 0.0
+        var confCount = 0
+
+        while offset < totalDuration - 0.5 {
+            guard let sliceURL = extractAudioWindow(from: url, startSeconds: offset, durationSeconds: chunkLen) else {
+                break
+            }
+            defer { try? FileManager.default.removeItem(at: sliceURL) }
+            let part = await runLegacyURLRecognition(
+                recognizer: recognizer,
+                url: sliceURL,
+                timeOffset: offset,
+                localeIdentifier: localeIdentifier,
+                requireOnDevice: requireOnDevice,
+                activitySamples: activitySamples,
+                speakers: speakers
+            )
+            allSegments.append(contentsOf: part.segments)
+            for s in part.segments {
+                confSum += s.confidence
+                confCount += 1
+            }
+            offset += chunkLen
+        }
+
+        let fullText = allSegments.map(\.text).joined(separator: " ")
+        let avgConf = confCount == 0 ? 0.0 : confSum / Double(confCount)
+        let score = SpeechTranscriptScorer.scoreQuality(
+            text: fullText,
+            avgConfidence: avgConf,
+            localeIdentifier: localeIdentifier
+        )
+        return FileTranscriptionResult(
+            segments: allSegments,
+            detectedLocale: localeIdentifier,
+            qualityScore: score,
+            engineName: "Apple Speech"
+        )
+    }
+
+    private static func extractAudioWindow(from url: URL, startSeconds: Double, durationSeconds: Double) -> URL? {
+        guard let src = try? AVAudioFile(forReading: url) else { return nil }
+        let sr = src.processingFormat.sampleRate
+        guard sr > 0 else { return nil }
+        let startFrame = min(src.length, AVAudioFramePosition(max(0, startSeconds) * sr))
+        let framesToCopy = min(AVAudioFramePosition(durationSeconds * sr), src.length - startFrame)
+        guard framesToCopy > AVAudioFramePosition(sr * 0.5) else { return nil }
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("revox-win-\(UUID().uuidString).caf")
+        guard let dst = try? AVAudioFile(forWriting: tempURL, settings: src.processingFormat.settings) else { return nil }
+
+        src.framePosition = startFrame
+        var remaining = framesToCopy
+        let chunkFrames: AVAudioFrameCount = 8192
+        while remaining > 0 {
+            let count = AVAudioFrameCount(min(AVAudioFramePosition(chunkFrames), remaining))
+            guard let buf = AVAudioPCMBuffer(pcmFormat: src.processingFormat, frameCapacity: count) else { break }
+            do {
+                try src.read(into: buf, frameCount: count)
+                if buf.frameLength == 0 { break }
+                try dst.write(from: buf)
+                remaining -= AVAudioFramePosition(buf.frameLength)
+            } catch {
+                try? FileManager.default.removeItem(at: tempURL)
+                return nil
+            }
+        }
+        return tempURL
+    }
 
     private static func runLegacyURLRecognition(
         recognizer: SFSpeechRecognizer,
         url: URL,
+        timeOffset: Double = 0,
         localeIdentifier: String,
         requireOnDevice: Bool,
         activitySamples: [ActivitySample],
@@ -972,8 +1115,8 @@ public final class SpeechTranscriber: ObservableObject {
                             ))
                         } else {
                             let seg = makeSegment(
-                                start: 0,
-                                end: max(1.0, activitySamples.last?.time ?? 5.0),
+                                start: timeOffset,
+                                end: timeOffset + max(1.0, activitySamples.last?.time ?? 5.0),
                                 text: fallback,
                                 confidence: 0.85,
                                 activitySamples: activitySamples,
@@ -1000,8 +1143,8 @@ public final class SpeechTranscriber: ObservableObject {
 
                     func flush() {
                         guard !chunk.isEmpty else { return }
-                        let start = chunk[0].timestamp
-                        let end = chunk.last.map { $0.timestamp + $0.duration } ?? (start + 1.0)
+                        let start = timeOffset + chunk[0].timestamp
+                        let end = timeOffset + (chunk.last.map { $0.timestamp + $0.duration } ?? (chunk[0].timestamp + 1.0))
                         let text = SpeechTranscriptScorer.normalizeText(
                             joinSegments(chunk, localeIdentifier: localeIdentifier),
                             localeIdentifier: localeIdentifier
@@ -1027,7 +1170,7 @@ public final class SpeechTranscriber: ObservableObject {
                             let gap = w.timestamp - (prev.timestamp + prev.duration)
                             let elapsed = w.timestamp - chunk[0].timestamp
                             let prevEndsSentence = prev.substring.last.map { ".?!。？！".contains($0) } ?? false
-                            if gap >= 1.2 || (prevEndsSentence && elapsed >= 3.5) || elapsed >= 11.0 {
+                            if gap >= 0.75 || (prevEndsSentence && elapsed >= 1.2) || elapsed >= 7.5 {
                                 flush()
                             }
                         }

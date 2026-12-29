@@ -498,8 +498,8 @@ public enum SpeechTranscriptScorer {
     /// Returns `true` when live auto-detect streaming output clearly indicates a language mismatch.
     public static func shouldLiveHotSwap(text: String, avgConfidence: Double, currentLocale: String) -> Bool {
         let letterCount = text.unicodeScalars.filter { CharacterSet.letters.contains($0) }.count
-        guard letterCount >= 24 else { return false }
-        return scoreQuality(text: text, avgConfidence: avgConfidence, localeIdentifier: currentLocale) < 0.60
+        guard letterCount >= 18 else { return false }
+        return scoreQuality(text: text, avgConfidence: avgConfidence, localeIdentifier: currentLocale) < 0.62
     }
 
     /// Picks the best alternate live locale to try when `Auto` mode detects a mismatch.

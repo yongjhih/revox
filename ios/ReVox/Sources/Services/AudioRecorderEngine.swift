@@ -60,6 +60,10 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     private var playbackStartOffset: Double = 0
     private var audioPlayerFallback: AVAudioPlayer?
 
+    /// Tracks exact hardware PCM frames written so `elapsed` and `session.duration` never drift from real audio time.
+    private let writtenFramesLock = OSAllocatedUnfairLock<(frames: Int64, sampleRate: Double)>(
+        initialState: (0, 48000)
+    )
     /// Accumulates EVERY CoreAudio tap PCM sample between 200ms analysis windows (zero dropped audio).
     private let pcmAccumulatorLock = OSAllocatedUnfairLock<(samples: [Float], sampleRate: Double)>(
         initialState: ([], 48000)
@@ -75,6 +79,21 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
 
     public override init() {
         super.init()
+        transcriber.currentElapsedProvider = { [weak self] in
+            self?.elapsed ?? 0
+        }
+        transcriber.onLanguageHotSwapped = { [weak self] newLocale in
+            guard let self else { return }
+            // Prune low-quality wrong-language segments emitted before auto-detection locked onto the spoken language.
+            self.liveSegments.removeAll { seg in
+                SpeechTranscriptScorer.scoreQuality(
+                    text: seg.text,
+                    avgConfidence: seg.confidence,
+                    localeIdentifier: newLocale
+                ) < 0.58
+            }
+            self.onTelemetryTick?()
+        }
         transcriber.onSegmentCommitted = { [weak self] seg in
             guard let self else { return }
             var enriched = seg
@@ -282,6 +301,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         diarizer.reset()
         activityClassifier.reset()
         sleepAnalyzer.reset()
+        writtenFramesLock.withLock { $0 = (0, 48000) }
         pcmAccumulatorLock.withLock { $0.samples.removeAll(keepingCapacity: true) }
         recordingStartDate = Date()
 
@@ -369,7 +389,13 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
             ))
         }
 
-        let finalDuration = max(1.0, elapsed)
+        let savedFileName = activeFileName
+        let hardwareDuration: Double? = savedFileName.flatMap { name in
+            let url = audioDirectoryURL().appendingPathComponent(name)
+            guard let file = try? AVAudioFile(forReading: url), file.processingFormat.sampleRate > 0 else { return nil }
+            return Double(file.length) / file.processingFormat.sampleRate
+        }
+        let finalDuration = max(1.0, hardwareDuration ?? elapsed)
         let detectedSpeakers = diarizer.currentSpeakers()
         let sleepSummary = sleepAnalyzer.buildSummary(totalDuration: finalDuration)
         let session = RecordingSession(
@@ -441,6 +467,21 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         audioPlayerFallback?.enableRate = true
         audioPlayerFallback?.rate = playbackRate
         audioPlayerFallback?.prepareToPlay()
+    }
+
+    /// Synchronizes ReVox's timeline & CC playhead from an external player (e.g. embedded YouTube WKWebView).
+    public func syncExternalPlaybackTime(_ time: Double, isPlaying externalPlaying: Bool, for session: RecordingSession) {
+        if playingSessionId != session.id {
+            currentPlaybackSession = session
+            playingSessionId = session.id
+        }
+        let clamped = min(max(0, time), max(0.1, session.duration))
+        if abs(playbackTime - clamped) >= 0.08 {
+            playbackTime = clamped
+        }
+        if isPlaying != externalPlaying && playbackNode == nil && audioPlayerFallback == nil {
+            isPlaying = externalPlaying
+        }
     }
 
     public func seek(to time: Double, in session: RecordingSession) {
@@ -692,13 +733,14 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.isPlaying, let session = self.currentPlaybackSession else { return }
                 if let node = self.playbackNode,
-                   let file = self.playbackAudioFile,
                    let nodeTime = node.lastRenderTime,
                    let playerTime = node.playerTime(forNodeTime: nodeTime),
                    playerTime.sampleRate > 0 {
+                    // Use playerTime.sampleRate (hardware render rate), NOT file.processingFormat.sampleRate,
+                    // preventing continuous 44.1kHz vs 48kHz timeline drift during playback.
                     self.playbackTime = min(
                         session.duration,
-                        self.playbackStartOffset + Double(playerTime.sampleTime) / file.processingFormat.sampleRate
+                        self.playbackStartOffset + Double(playerTime.sampleTime) / playerTime.sampleRate
                     )
                 } else if let player = self.audioPlayerFallback, player.isPlaying {
                     self.playbackTime = player.currentTime
@@ -839,11 +881,18 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let self else { return }
             try? file.write(from: buffer)
+            let frameLength = Int(buffer.frameLength)
+            if frameLength > 0 {
+                let sr = buffer.format.sampleRate
+                self.writtenFramesLock.withLock { st in
+                    st.frames += Int64(frameLength)
+                    if sr > 0 { st.sampleRate = sr }
+                }
+            }
             // Feed Apple Speech synchronously on the tap thread before CoreAudio reuses the buffer
             self.transcriber.append(buffer: buffer)
 
             // Accumulate mono-mixed PCM samples across the full 200ms window (zero dropped audio)
-            let frameLength = Int(buffer.frameLength)
             if frameLength > 0, let chData = buffer.floatChannelData {
                 let chCount = Int(buffer.format.channelCount)
                 var mono = [Float](repeating: 0, count: frameLength)
@@ -880,7 +929,16 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         sampleTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.isRecording, !self.isPaused else { return }
-                self.elapsed += 0.2
+                if self.simulatedCaptureMode {
+                    self.elapsed += 0.2
+                } else {
+                    let (frames, sr) = self.writtenFramesLock.withLock { ($0.frames, $0.sampleRate) }
+                    if frames > 0 && sr > 0 {
+                        self.elapsed = Double(frames) / sr
+                    } else {
+                        self.elapsed += 0.2
+                    }
+                }
 
                 let decision: AcousticActivityClassifier.FrameDecision
                 if self.simulatedCaptureMode {

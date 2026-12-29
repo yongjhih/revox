@@ -83,12 +83,13 @@ public struct ActivityTimelineView: View {
                             context.fill(Path(rect), with: .color(spike.kind == .speech ? speechColor : motionColor))
                         }
 
-                        // Acoustic energy bars
+                        // Acoustic energy bars positioned by exact `sample.time / safeDuration` (never drifts on pauses or background timer throttling)
                         if !samples.isEmpty {
-                            let step = plotW / CGFloat(samples.count)
-                            let barW = max(2, step - 1.5)
-                            for (index, sample) in samples.enumerated() {
-                                let x = padX + CGFloat(index) * step
+                            let nominalStep = plotW / CGFloat(samples.count)
+                            let barW = max(2, nominalStep - 1.2)
+                            for sample in samples {
+                                let frac = min(1.0, max(0.0, sample.time / safeDuration))
+                                let x = padX + CGFloat(frac) * max(0, plotW - barW)
                                 let barH = max(4, CGFloat(sample.level) * plotH)
                                 let y = plotBottom - barH
                                 let dimmed = filter.activityKind != nil && filter.activityKind != sample.kind

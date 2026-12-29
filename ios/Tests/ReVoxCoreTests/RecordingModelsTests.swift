@@ -236,6 +236,10 @@ final class RecordingModelsTests: XCTestCase {
         XCTAssertTrue(session.isPasskeyProtected)
         XCTAssertEqual(session.activitySamples.count, 140)
         XCTAssertEqual(session.speakers.count, 3)
-        XCTAssertEqual(session.transcript.count, 6)
+        XCTAssertGreaterThanOrEqual(session.transcript.count, 12)
+        // Verify Sundar Pichai's real 01:47 timestamp aligns cleanly with YouTube CC
+        let sundar = session.transcript.first(where: { $0.text.contains("Good morning") })
+        XCTAssertNotNil(sundar)
+        XCTAssertEqual(sundar?.startTime ?? 0, 107.48, accuracy: 0.5)
     }
 }

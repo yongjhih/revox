@@ -245,6 +245,10 @@ public struct RootAdaptiveView: View {
             if !server.isRunning {
                 server.start(port: 8421)
             }
+            let priorityLocales = SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
+            Task {
+                await SpeechTranscriber.prepareAssets(for: priorityLocales)
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
