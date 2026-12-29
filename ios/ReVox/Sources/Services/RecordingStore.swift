@@ -131,6 +131,53 @@ public final class RecordingStore: ObservableObject {
         persist()
     }
 
+    /// Merges newly scanned/refined transcript segments for `[replaceStart, replaceEnd]` into the session
+    /// without erasing previously scanned ranges at other timestamps (supports seek-first incremental scanning).
+    public func mergeTranscriptRange(
+        sessionId: String,
+        audioFileName: String? = nil,
+        duration: Double? = nil,
+        localeIdentifier: String,
+        speakers: [SpeakerProfile] = [],
+        newSamples: [ActivitySample] = [],
+        newSegments: [TranscriptSegment],
+        replaceStart: Double,
+        replaceEnd: Double
+    ) {
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
+        if let audioFileName {
+            sessions[idx].audioFileName = audioFileName
+        }
+        if let duration {
+            sessions[idx].duration = max(sessions[idx].duration, duration)
+        }
+        sessions[idx].localeIdentifier = localeIdentifier
+
+        // Preserve existing segments outside the newly scanned window
+        let kept = sessions[idx].transcript.filter { seg in
+            seg.endTime < replaceStart - 0.4 || seg.startTime > replaceEnd + 0.4
+        }
+        sessions[idx].transcript = (kept + newSegments).sorted { $0.startTime < $1.startTime }
+
+        if !speakers.isEmpty && sessions[idx].speakers.isEmpty {
+            sessions[idx].speakers = speakers
+        }
+        if !newSamples.isEmpty {
+            let keptSamples = sessions[idx].activitySamples.filter { s in
+                s.time < replaceStart - 0.3 || s.time > replaceEnd + 0.3
+            }
+            let merged = (keptSamples + newSamples).sorted { $0.time < $1.time }
+            sessions[idx].activitySamples = merged.enumerated().map { i, s in
+                ActivitySample(id: i, time: s.time, rmsDb: s.rmsDb, peakDb: s.peakDb, level: s.level, kind: s.kind, speakerId: s.speakerId)
+            }
+        }
+
+        let reconciled = VoicePersonRegistry.reconcile(sessions: sessions, existingPeople: voicePeople)
+        sessions = reconciled.sessions
+        voicePeople = reconciled.people
+        persist()
+    }
+
     public func updateYouTubeCapture(
         sessionId: String,
         audioFileName: String?,

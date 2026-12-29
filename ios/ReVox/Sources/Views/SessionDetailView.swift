@@ -36,8 +36,10 @@ public struct SessionDetailView: View {
     @State private var ytPlayTrigger: Int = 0
     @State private var ytPauseTrigger: Int = 0
     @State private var showYouTubeVideo: Bool = true
+    @State private var ytAutoScanOnPlay: Bool = true
     @State private var isCapturingYouTube: Bool = false
     @State private var ytCaptureStartOffset: Double = 0
+    @State private var completedScanRanges: [ClosedRange<Double>] = []
 
     private var activeCaptionIndex: Int? {
         if let exact = session.transcript.firstIndex(where: {
@@ -79,6 +81,36 @@ public struct SessionDetailView: View {
         recorder.playingSessionId == session.id && recorder.isPlaying
     }
 
+    /// Merged chronological time spans already scanned/transcribed (shown as a dedicated teal progress bar on the timeline).
+    private var scannedRanges: [ClosedRange<Double>] {
+        var raw: [ClosedRange<Double>] = completedScanRanges
+        for seg in session.transcript {
+            let s = max(0, seg.startTime)
+            let e = max(s + 0.5, seg.endTime)
+            raw.append(s...e)
+        }
+        guard !raw.isEmpty else { return [] }
+        let sorted = raw.sorted { $0.lowerBound < $1.lowerBound }
+        var merged: [ClosedRange<Double>] = [sorted[0]]
+        for r in sorted.dropFirst() {
+            let last = merged[merged.count - 1]
+            if r.lowerBound <= last.upperBound + 3.0 {
+                merged[merged.count - 1] = last.lowerBound...max(last.upperBound, r.upperBound)
+            } else {
+                merged.append(r)
+            }
+        }
+        return merged
+    }
+
+    /// Live scan frontier growing from the user's playback seek position (`ytCaptureStartOffset`) up to current playback time.
+    private var activeScanRange: ClosedRange<Double>? {
+        guard isCapturingYouTube else { return nil }
+        let start = ytCaptureStartOffset
+        let end = max(start + 0.5, max(activePlaybackTime, start + recorder.elapsed))
+        return start...end
+    }
+
     public var body: some View {
         Group {
             if isLocked {
@@ -91,6 +123,11 @@ public struct SessionDetailView: View {
         .navigationTitle(session.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .onDisappear {
+            if isCapturingYouTube {
+                finishYouTubeScan(pauseVideo: true)
+            }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
@@ -322,7 +359,7 @@ public struct SessionDetailView: View {
                     Text("Label where this recording was captured so it groups neatly in Places.")
                 }
 
-                // Inline synchronized YouTube test input player when session originates from a YouTube URL
+                // Inline synchronized YouTube player (single Play flow: playing automatically scans from your seek position!)
                 if let videoId = session.youtubeVideoId {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -330,6 +367,29 @@ public struct SessionDetailView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Color(red: 0.84, green: 0.23, blue: 0.18))
                             Spacer()
+                            Button {
+                                ytAutoScanOnPlay.toggle()
+                                if !ytAutoScanOnPlay && isCapturingYouTube {
+                                    finishYouTubeScan(pauseVideo: false)
+                                } else if ytAutoScanOnPlay && isPlayingThisSession && !isCapturingYouTube {
+                                    beginYouTubeScan(from: activePlaybackTime, triggerPlay: false)
+                                }
+                            } label: {
+                                Label(
+                                    ytAutoScanOnPlay ? (isCapturingYouTube ? "Scanning" : "Auto-Scan ON") : "Auto-Scan OFF",
+                                    systemImage: ytAutoScanOnPlay ? "waveform.badge.mic" : "mic.slash"
+                                )
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    (isCapturingYouTube ? Color(red: 0.16, green: 0.62, blue: 0.56) : Color.secondary).opacity(0.18),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(isCapturingYouTube ? Color(red: 0.22, green: 0.78, blue: 0.72) : .secondary)
+                            }
+                            .buttonStyle(.plain)
+
                             Button(showYouTubeVideo ? "Hide Video" : "Show Video") {
                                 showYouTubeVideo.toggle()
                             }
@@ -345,39 +405,32 @@ public struct SessionDetailView: View {
                                 pauseTrigger: ytPauseTrigger,
                                 onTimeUpdate: { time, playing in
                                     recorder.syncExternalPlaybackTime(time, isPlaying: playing, for: session)
+                                    // Follow user tapping Play/Pause directly inside the YouTube player too!
+                                    if playing && ytAutoScanOnPlay && !isCapturingYouTube {
+                                        beginYouTubeScan(from: time, triggerPlay: false)
+                                    } else if !playing && isCapturingYouTube && recorder.elapsed > 1.2 {
+                                        finishYouTubeScan(pauseVideo: false)
+                                    } else if playing && isCapturingYouTube {
+                                        // If user scrubbed YouTube's own bar far away (>3.5s), prioritize scanning from the new seek point!
+                                        let expected = ytCaptureStartOffset + recorder.elapsed
+                                        if abs(time - expected) > 3.5 && recorder.elapsed > 1.0 {
+                                            finishYouTubeScan(pauseVideo: false)
+                                            beginYouTubeScan(from: time, triggerPlay: false)
+                                        }
+                                    }
                                 }
                             )
                             .frame(height: 205)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
 
-                        // Real in-app Live Listen & Transcribe button for YouTube test input
-                        HStack(spacing: 10) {
-                            Button {
-                                if isCapturingYouTube {
-                                    stopYouTubeLiveCapture()
-                                } else {
-                                    startYouTubeLiveCapture()
-                                }
-                            } label: {
-                                Label(
-                                    isCapturingYouTube ? "Stop & Refine (\(TimecodeFormatter.format(recorder.elapsed)))" : "Listen & Transcribe Video",
-                                    systemImage: isCapturingYouTube ? "stop.circle.fill" : "mic.circle.fill"
-                                )
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(isCapturingYouTube ? Color(red: 0.84, green: 0.23, blue: 0.18) : Color.accentColor)
-                        }
-
                         if isCapturingYouTube {
                             HStack(spacing: 6) {
                                 Circle()
-                                    .fill(Color(red: 0.84, green: 0.23, blue: 0.18))
+                                    .fill(Color(red: 0.22, green: 0.78, blue: 0.72))
                                     .frame(width: 8, height: 8)
-                                Text("Listening via mic (\(recorder.transcriber.activeEngineLabel) · \(recorder.transcriber.localeIdentifier)) — turn speaker volume up to compare against YouTube CC above.")
-                                    .font(.caption)
+                                Text("Scanning from \(TimecodeFormatter.format(ytCaptureStartOffset)) · \(recorder.transcriber.activeEngineLabel) (\(recorder.transcriber.localeIdentifier))")
+                                    .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -514,27 +567,42 @@ public struct SessionDetailView: View {
                     }
                 }
 
-                // Visual Speech & Movement Seek Timeline
+                // Visual Speech & Movement Seek Timeline with dedicated Scanned/Scanning Progress Track
                 ActivityTimelineView(
                     samples: session.activitySamples,
                     spikes: visibleSpikes,
                     bookmarks: session.bookmarks,
                     duration: session.duration,
-                    currentTime: activePlaybackTime,
-                    isPlaying: isPlayingThisSession,
+                    currentTime: isCapturingYouTube ? max(activePlaybackTime, ytCaptureStartOffset + recorder.elapsed) : activePlaybackTime,
+                    isPlaying: isCapturingYouTube || isPlayingThisSession,
                     isLiveRecording: false,
                     filter: $filter,
                     skipSilence: $recorder.skipSilenceEnabled,
                     playbackRate: recorder.playbackRate,
+                    scannedRanges: session.youtubeVideoId != nil ? scannedRanges : [],
+                    activeScanRange: activeScanRange,
                     onSeek: { t in
+                        let wasScanning = isCapturingYouTube
+                        if wasScanning && abs(t - (ytCaptureStartOffset + recorder.elapsed)) > 2.5 {
+                            finishYouTubeScan(pauseVideo: false)
+                        }
                         recorder.seek(to: t, in: session)
                         ytSeekTrigger += 1
+                        if wasScanning && ytAutoScanOnPlay {
+                            beginYouTubeScan(from: t, triggerPlay: true)
+                        }
                     },
                     onTogglePlay: {
-                        if session.youtubeVideoId != nil && session.audioFileName == nil {
-                            if isPlayingThisSession {
+                        if session.youtubeVideoId != nil {
+                            if isCapturingYouTube {
+                                finishYouTubeScan(pauseVideo: true)
+                                recorder.pausePlayback()
+                            } else if isPlayingThisSession {
                                 ytPauseTrigger += 1
                                 recorder.pausePlayback()
+                            } else if ytAutoScanOnPlay {
+                                // Single Play action: automatically prioritizes scanning from the user's current seek position!
+                                beginYouTubeScan(from: activePlaybackTime, triggerPlay: true)
                             } else {
                                 ytPlayTrigger += 1
                             }
@@ -872,13 +940,13 @@ public struct SessionDetailView: View {
         .searchable(text: $searchQuery, prompt: "Search transcript or speaker")
     }
 
-    private func startYouTubeLiveCapture() {
-        let offset = activePlaybackTime
-        ytCaptureStartOffset = offset
+    /// Starts incremental live scanning anchored to the user's current seek position (`offset`).
+    /// Never wipes out previously scanned parts of the video!
+    private func beginYouTubeScan(from offset: Double, triggerPlay: Bool) {
+        guard !isCapturingYouTube else { return }
+        ytCaptureStartOffset = max(0, offset)
         // Force `.standard` capture mode so iOS VoiceProcessingIO AEC does NOT cancel YouTube speaker playback!
         recorder.captureMode = .standard
-        // Clear any previous transcript so 100% of what appears is genuine ReVox ASR
-        store.replaceTranscript(sessionId: session.id, segments: [], localeIdentifier: speechChoice.resolvedLocaleIdentifier(uiLanguage: uiLanguage))
         isCapturingYouTube = true
 
         let candidates = SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
@@ -892,19 +960,28 @@ public struct SessionDetailView: View {
                 candidateLocales: candidates,
                 sourceKind: .youtube
             )
-            // 2. THEN trigger YouTube playVideo() AFTER AVAudioSession is active so iOS never interrupts/pauses WKWebView!
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            if isCapturingYouTube {
-                ytPlayTrigger += 1
+            // 2. THEN trigger YouTube playVideo() AFTER AVAudioSession is active so iOS never interrupts WKWebView!
+            if triggerPlay {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                if isCapturingYouTube {
+                    ytPlayTrigger += 1
+                }
             }
         }
     }
 
-    private func stopYouTubeLiveCapture() {
+    /// Finalizes the currently scanned span `[offset, offset + duration]`, marks it on the Scanned Progress Bar,
+    /// and runs background iOS 26+ SpeechAnalyzer refinement while preserving all other scanned spans.
+    private func finishYouTubeScan(pauseVideo: Bool) {
+        guard isCapturingYouTube else { return }
         isCapturingYouTube = false
-        ytPauseTrigger += 1
+        if pauseVideo {
+            ytPauseTrigger += 1
+        }
         let offset = ytCaptureStartOffset
         guard let captured = recorder.stopRecording() else { return }
+        let spanEnd = offset + captured.duration
+        completedScanRanges.append(offset...max(offset + 0.5, spanEnd))
 
         let shiftedLiveSegments = captured.transcript.map { seg -> TranscriptSegment in
             var copy = seg
@@ -924,18 +1001,19 @@ public struct SessionDetailView: View {
             )
         }
 
-        store.updateYouTubeCapture(
+        store.mergeTranscriptRange(
             sessionId: session.id,
             audioFileName: captured.audioFileName,
-            duration: offset + captured.duration,
+            duration: spanEnd,
             localeIdentifier: captured.localeIdentifier,
             speakers: captured.speakers,
-            activitySamples: shiftedSamples,
-            transcript: shiftedLiveSegments
+            newSamples: shiftedSamples,
+            newSegments: shiftedLiveSegments,
+            replaceStart: offset,
+            replaceEnd: spanEnd
         )
 
-        // Automatically run full-file iOS 26+ SpeechAnalyzer refinement with auto-language detection
-        guard let fileName = captured.audioFileName else { return }
+        guard let fileName = captured.audioFileName, captured.duration >= 1.2 else { return }
         let fileURL = recorder.audioDirectoryURL().appendingPathComponent(fileName)
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
 
@@ -961,10 +1039,12 @@ public struct SessionDetailView: View {
                     copy.endTime += offset
                     return copy
                 }
-                store.replaceTranscript(
+                store.mergeTranscriptRange(
                     sessionId: session.id,
-                    segments: shiftedRefined,
-                    localeIdentifier: result.detectedLocale
+                    localeIdentifier: result.detectedLocale,
+                    newSegments: shiftedRefined,
+                    replaceStart: offset,
+                    replaceEnd: spanEnd
                 )
             }
         }

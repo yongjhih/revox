@@ -27,6 +27,8 @@ public struct ActivityTimelineView: View {
     @Binding var filter: TimelineActivityFilter
     @Binding var skipSilence: Bool
     let playbackRate: Float
+    var scannedRanges: [ClosedRange<Double>] = []
+    var activeScanRange: ClosedRange<Double>? = nil
 
     let onSeek: (Double) -> Void
     let onTogglePlay: () -> Void
@@ -40,15 +42,20 @@ public struct ActivityTimelineView: View {
     private let speechColor = Color(red: 0.84, green: 0.23, blue: 0.18)
     private let motionColor = Color(red: 0.78, green: 0.48, blue: 0.10)
     private let quietColor = Color(red: 0.26, green: 0.30, blue: 0.38)
+    private let scannedColor = Color(red: 0.16, green: 0.62, blue: 0.56)
+    private let activeScanColor = Color(red: 0.22, green: 0.78, blue: 0.72)
     private let trackBg = Color(red: 0.09, green: 0.10, blue: 0.14)
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     legendDot(color: speechColor, text: "Speech")
                     legendDot(color: motionColor, text: "Movement")
                     legendDot(color: quietColor, text: "Quiet")
+                    if !scannedRanges.isEmpty || activeScanRange != nil {
+                        legendDot(color: activeScanRange != nil ? activeScanColor : scannedColor, text: activeScanRange != nil ? "Scanning" : "Scanned")
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -81,6 +88,36 @@ public struct ActivityTimelineView: View {
                             let x2 = padX + (spike.endTime / safeDuration) * plotW
                             let rect = CGRect(x: x1, y: topBandY, width: max(3, x2 - x1), height: 4)
                             context.fill(Path(rect), with: .color(spike.kind == .speech ? speechColor : motionColor))
+                        }
+
+                        // Dedicated Scanned / Transcribed Progress Track along the timeline base
+                        let scanTrackY = plotBottom + 1
+                        if !scannedRanges.isEmpty || activeScanRange != nil {
+                            context.fill(
+                                Path(CGRect(x: padX, y: scanTrackY, width: plotW, height: 3)),
+                                with: .color(Color.white.opacity(0.10))
+                            )
+                            for range in scannedRanges {
+                                let x1 = padX + min(1, max(0, range.lowerBound / safeDuration)) * plotW
+                                let x2 = padX + min(1, max(0, range.upperBound / safeDuration)) * plotW
+                                context.fill(
+                                    Path(CGRect(x: x1, y: scanTrackY, width: max(3, x2 - x1), height: 3.5)),
+                                    with: .color(scannedColor)
+                                )
+                            }
+                            if let active = activeScanRange {
+                                let x1 = padX + min(1, max(0, active.lowerBound / safeDuration)) * plotW
+                                let x2 = padX + min(1, max(0, active.upperBound / safeDuration)) * plotW
+                                // Soft highlight column + bright progress bar showing live scan frontier from seek point
+                                context.fill(
+                                    Path(CGRect(x: x1, y: plotTop, width: max(2, x2 - x1), height: plotH)),
+                                    with: .color(activeScanColor.opacity(0.14))
+                                )
+                                context.fill(
+                                    Path(CGRect(x: x1, y: scanTrackY - 0.5, width: max(4, x2 - x1), height: 4.5)),
+                                    with: .color(activeScanColor)
+                                )
+                            }
                         }
 
                         // Acoustic energy bars positioned by exact `sample.time / safeDuration` (never drifts on pauses or background timer throttling)
