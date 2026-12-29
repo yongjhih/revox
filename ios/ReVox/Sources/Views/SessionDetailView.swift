@@ -403,7 +403,7 @@ public struct SessionDetailView: View {
 
     private var unlockedContentView: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 20, pinnedViews: [.sectionHeaders]) {
+            LazyVStack(alignment: .leading, spacing: 20) {
                 // Header metadata
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
@@ -1025,86 +1025,6 @@ public struct SessionDetailView: View {
                 .padding(12)
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                // Speaker Diarization & Participant Summary Strip (A, B, C... + 男/女/中性)
-                if !session.speakers.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Label(session.participantSummary.conciseLabel, systemImage: "person.2.wave.2.fill")
-                                .font(.headline)
-                            Spacer()
-                            if selectedSpeakerId != nil {
-                                Button("Show All") {
-                                    selectedSpeakerId = nil
-                                }
-                                .font(.caption.weight(.semibold))
-                            }
-                        }
-
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(session.speakers) { spk in
-                                    let isSelected = selectedSpeakerId == spk.id
-                                    Button {
-                                        selectedSpeakerId = isSelected ? nil : spk.id
-                                    } label: {
-                                        HStack(spacing: 7) {
-                                            SpeakerAvatarView(speaker: spk, size: 28)
-
-                                            VStack(alignment: .leading, spacing: 1) {
-                                                HStack(spacing: 5) {
-                                                    Text(spk.displayName)
-                                                        .font(.caption.weight(.semibold))
-                                                    Text(ReVoxL10n.voiceLabel(spk.voiceEstimate, language: uiLanguage))
-                                                        .font(.caption2.weight(.medium))
-                                                        .padding(.horizontal, 5)
-                                                        .padding(.vertical, 1)
-                                                        .background(speakerColor(for: spk.id).opacity(0.16), in: Capsule())
-                                                }
-                                                Text("~\(Int(spk.averagePitchHz)) Hz · \(Int(spk.speakingSeconds))s")
-                                                    .font(.caption2.monospacedDigit())
-                                                    .foregroundStyle(.secondary)
-                                            }
-
-                                            Button {
-                                                editingSpeaker = spk
-                                            } label: {
-                                                Image(systemName: "pencil.circle.fill")
-                                                    .font(.subheadline)
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                            .buttonStyle(.plain)
-                                            .accessibilityLabel(L("speaker.edit_profile"))
-                                        }
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 7)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .fill(isSelected ? Color.accentColor.opacity(0.16) : Color(.secondarySystemGroupedBackground))
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
-                                        )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .contextMenu {
-                                        Button {
-                                            editingSpeaker = spk
-                                        } label: {
-                                            Label(L("speaker.edit_profile"), systemImage: "person.crop.circle.badge.checkmark")
-                                        }
-                                        Button {
-                                            selectedSpeakerId = isSelected ? nil : spk.id
-                                        } label: {
-                                            Label(isSelected ? L("speaker.filter_all") : "\(L("filter.people")): \(spk.displayName)", systemImage: "line.3.horizontal.decrease.circle")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
                 // Detected Speech & Movement Spikes quick jump chips
                 if !visibleSpikes.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
@@ -1138,8 +1058,21 @@ public struct SessionDetailView: View {
                     }
                 }
 
-                // Synchronized Transcript Ledger with Sticky Search + Speaker Filter Chips + Multi-Select
-                Section {
+                // Synchronized Transcript Ledger (pure reading; filtering & speaker chips live in the Sticky Bottom Toolbar)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Text(L("detail.transcript"))
+                            .font(.headline)
+                        Spacer()
+                        Text(
+                            filteredSegments.count == session.transcript.count
+                                ? "\(session.transcript.count) \(L("common.lines"))"
+                                : "\(filteredSegments.count)/\(session.transcript.count) \(L("common.lines"))"
+                        )
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    }
+
                     if store.refiningSessionIds.contains(session.id) {
                         HStack(spacing: 8) {
                             ProgressView()
@@ -1167,8 +1100,6 @@ public struct SessionDetailView: View {
                             transcriptRow(segment)
                         }
                     }
-                } header: {
-                    stickyTranscriptHeaderView
                 }
             }
             .padding(.horizontal)
@@ -1180,112 +1111,7 @@ public struct SessionDetailView: View {
         }
     }
 
-    /// Compact sticky header pinned during transcript scroll: Speaker Filter Chips + filtered line count.
-    private var stickyTranscriptHeaderView: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text(L("detail.transcript"))
-                    .font(.headline)
-
-                Text(
-                    filteredSegments.count == session.transcript.count
-                        ? "\(session.transcript.count) \(L("common.lines"))"
-                        : "\(filteredSegments.count)/\(session.transcript.count) \(L("common.lines"))"
-                )
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-
-                Spacer()
-
-                if !session.transcript.isEmpty {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            isSelectionMode.toggle()
-                            if !isSelectionMode {
-                                selectedSegmentIds.removeAll()
-                            }
-                        }
-                    } label: {
-                        Label(
-                            isSelectionMode ? L("common.done") : L("multiselect.select"),
-                            systemImage: isSelectionMode ? "checkmark.circle.fill" : "checklist"
-                        )
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(
-                            isSelectionMode ? Color.accentColor.opacity(0.20) : Color(.secondarySystemFill),
-                            in: Capsule()
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            // Horizontal Sticky Speaker Filter Chips (Tap to filter; Long-press to edit name & avatar!)
-            if !session.speakers.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 7) {
-                        Button {
-                            selectedSpeakerId = nil
-                        } label: {
-                            Text("\(L("speaker.filter_all")) (\(session.transcript.count))")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(
-                                    selectedSpeakerId == nil ? Color.accentColor : Color(.secondarySystemFill),
-                                    in: Capsule()
-                                )
-                                .foregroundStyle(selectedSpeakerId == nil ? .white : .primary)
-                        }
-                        .buttonStyle(.plain)
-
-                        ForEach(session.speakers) { spk in
-                            let isChosen = selectedSpeakerId == spk.id
-                            Button {
-                                selectedSpeakerId = isChosen ? nil : spk.id
-                            } label: {
-                                HStack(spacing: 5) {
-                                    SpeakerAvatarView(speaker: spk, size: 18)
-                                    Text(spk.displayName)
-                                        .font(.caption.weight(.semibold))
-                                        .lineLimit(1)
-                                    Text("\(spk.segmentCount)")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(isChosen ? Color.white.opacity(0.8) : .secondary)
-                                }
-                                .padding(.leading, 5)
-                                .padding(.trailing, 9)
-                                .padding(.vertical, 5)
-                                .background(
-                                    isChosen ? speakerColor(for: spk.id) : Color(.secondarySystemFill),
-                                    in: Capsule()
-                                )
-                                .foregroundStyle(isChosen ? .white : .primary)
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button {
-                                    editingSpeaker = spk
-                                } label: {
-                                    Label(L("speaker.edit_profile"), systemImage: "person.crop.circle.badge.checkmark")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 2)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .bottom) {
-            Divider()
-        }
-    }
-
-    /// Permanent Sticky Bottom Bar: always-reachable Search/Filter input + Multi-Select batch controls under your thumb.
+    /// Permanent Sticky Bottom Filter Toolbar: Speaker Filter Chips + Search/Filter input + Multi-Select batch controls under your thumb.
     private var stickyBottomSearchAndSelectionBar: some View {
         let filteredIds = Set(filteredSegments.map(\.id))
         let allFilteredSelected = !filteredIds.isEmpty && filteredIds.isSubset(of: selectedSegmentIds)
@@ -1294,6 +1120,82 @@ public struct SessionDetailView: View {
             Divider()
 
             VStack(spacing: 8) {
+                // Horizontal Speaker Filter Chips directly in the Sticky Filter Toolbar (Tap to filter; Long-press or tap pencil to edit avatar & name!)
+                if !session.speakers.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 7) {
+                            Button {
+                                selectedSpeakerId = nil
+                            } label: {
+                                Text("\(L("speaker.filter_all")) (\(session.transcript.count))")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        selectedSpeakerId == nil ? Color.accentColor : Color(.secondarySystemFill),
+                                        in: Capsule()
+                                    )
+                                    .foregroundStyle(selectedSpeakerId == nil ? .white : .primary)
+                            }
+                            .buttonStyle(.plain)
+
+                            ForEach(session.speakers) { spk in
+                                let isChosen = selectedSpeakerId == spk.id
+                                HStack(spacing: 5) {
+                                    Button {
+                                        selectedSpeakerId = isChosen ? nil : spk.id
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            SpeakerAvatarView(speaker: spk, size: 18)
+                                            Text(spk.displayName)
+                                                .font(.caption.weight(.semibold))
+                                                .lineLimit(1)
+                                            Text("\(spk.segmentCount)")
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundStyle(isChosen ? Color.white.opacity(0.82) : .secondary)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if isChosen {
+                                        Button {
+                                            editingSpeaker = spk
+                                        } label: {
+                                            Image(systemName: "pencil")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundStyle(.white.opacity(0.92))
+                                                .padding(3)
+                                                .background(Color.white.opacity(0.22), in: Circle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel(L("speaker.edit_profile"))
+                                    }
+                                }
+                                .padding(.leading, 5)
+                                .padding(.trailing, isChosen ? 6 : 9)
+                                .padding(.vertical, 4)
+                                .background(
+                                    isChosen ? speakerColor(for: spk.id) : Color(.secondarySystemFill),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(isChosen ? .white : .primary)
+                                .contextMenu {
+                                    Button {
+                                        editingSpeaker = spk
+                                    } label: {
+                                        Label(L("speaker.edit_profile"), systemImage: "person.crop.circle.badge.checkmark")
+                                    }
+                                    Button {
+                                        selectedSpeakerId = isChosen ? nil : spk.id
+                                    } label: {
+                                        Label(isChosen ? L("speaker.filter_all") : "\(L("filter.people")): \(spk.displayName)", systemImage: "line.3.horizontal.decrease.circle")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Always-sticky Search & Filter field + Multi-Select quick toggle
                 HStack(spacing: 8) {
                     HStack(spacing: 7) {
