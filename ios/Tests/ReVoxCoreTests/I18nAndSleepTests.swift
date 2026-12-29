@@ -130,4 +130,49 @@ final class I18nAndSleepTests: XCTestCase {
         let hypZh = "大家好，歡迎來到今天的新產品發錶會。"
         XCTAssertLessThan(SpeechTranscriptScorer.charErrorRate(reference: refZh, hypothesis: hypZh), 0.10)
     }
+
+    func testReplayKitBigEndianStereoPCMConversionAndIncrementalRescanMerge() {
+        // Encode 4 stereo frames in Big-Endian Int16 (exact ReplayKit .audioApp wire format)
+        // Frame 0: L=+16384 (+0.5), R=+16384 (+0.5) -> Mono=+0.5
+        // Frame 1: L=-16384 (-0.5), R=+16384 (+0.5) -> Mono=0.0
+        // Frame 2: L=-32768 (-1.0), R=-32768 (-1.0) -> Mono=-1.0
+        let pairs: [(Int16, Int16)] = [(16384, 16384), (-16384, 16384), (-32768, -32768)]
+        var beBytes = Data()
+        for (l, r) in pairs {
+            var lBE = l.bigEndian
+            var rBE = r.bigEndian
+            beBytes.append(Data(bytes: &lBE, count: 2))
+            beBytes.append(Data(bytes: &rBE, count: 2))
+        }
+        let mono = ReplayKitPCMConverter.decodeInt16InterleavedToMonoFloat(
+            bytes: beBytes,
+            channels: 2,
+            isBigEndian: true
+        )
+        XCTAssertEqual(mono.count, 3)
+        XCTAssertEqual(mono[0], 0.5, accuracy: 0.001)
+        XCTAssertEqual(mono[1], 0.0, accuracy: 0.001)
+        XCTAssertEqual(mono[2], -1.0, accuracy: 0.001)
+
+        // Verify seek-first incremental range merging & clear-and-rescan
+        let segA = TranscriptSegment(startTime: 40, endTime: 55, text: "Middle seek scan", confidence: 0.95)
+        let segB = TranscriptSegment(startTime: 10, endTime: 25, text: "Earlier scan", confidence: 0.95)
+        let merged = TranscriptRangeMerger.merge(existing: [segA], incoming: [segB], replaceStart: 10, replaceEnd: 25)
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertEqual(merged[0].startTime, 10)
+        XCTAssertEqual(merged[1].startTime, 40)
+        XCTAssertEqual(TranscriptRangeMerger.coverageFraction(segments: merged, duration: 100), 0.30, accuracy: 0.01)
+
+        // Verify official YouTube presets contain ZERO legacy fake copy and match real CC
+        for preset in YouTubeInputImporter.presets {
+            XCTAssertFalse(preset.sampleTranscript.contains("lock sensitive interview recordings"))
+            XCTAssertFalse(preset.sampleTranscript.contains("scrub across a long keynote"))
+            XCTAssertFalse(preset.sampleTranscript.contains("今天用這段 YouTube 測試輸入"))
+        }
+        let tedPreset = YouTubeInputImporter.presets.first(where: { $0.id == "yt-ted-talk" })!
+        let tedSegs = YouTubeInputImporter.parseTimedTranscript(tedPreset.sampleTranscript)
+        let anecdote = tedSegs.first(where: { $0.text.contains("personal anecdote") })
+        XCTAssertNotNil(anecdote)
+        XCTAssertEqual(anecdote?.startTime ?? 0, 83.26, accuracy: 1.5)
+    }
 }

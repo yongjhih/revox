@@ -563,3 +563,74 @@ public enum SpeechTranscriptScorer {
         return prev[n]
     }
 }
+
+// MARK: - Pure ReplayKit PCM Endian Converter & Incremental Scan Range Merger
+
+/// Pure, unit-tested converter matching Apple ReplayKit `.audioApp` wire format
+/// (Big-Endian signed 16-bit stereo interleaved -> Little-Endian Float32 mono).
+public enum ReplayKitPCMConverter {
+    public static func decodeInt16InterleavedToMonoFloat(
+        bytes: Data,
+        channels: Int,
+        isBigEndian: Bool
+    ) -> [Float] {
+        guard channels > 0 else { return [] }
+        let bytesPerFrame = channels * 2
+        let frameCount = bytes.count / bytesPerFrame
+        guard frameCount > 0 else { return [] }
+
+        var out = [Float](repeating: 0, count: frameCount)
+        let scale: Float = 1.0 / 32768.0
+        let invCh: Float = 1.0 / Float(channels)
+
+        bytes.withUnsafeBytes { raw in
+            guard let ptr = raw.baseAddress else { return }
+            for i in 0..<frameCount {
+                var sum: Float = 0
+                for ch in 0..<channels {
+                    let offset = (i * channels + ch) * 2
+                    let b0 = UInt16(ptr.load(fromByteOffset: offset, as: UInt8.self))
+                    let b1 = UInt16(ptr.load(fromByteOffset: offset + 1, as: UInt8.self))
+                    let u16: UInt16 = isBigEndian ? ((b0 << 8) | b1) : ((b1 << 8) | b0)
+                    let s16 = Int16(bitPattern: u16)
+                    sum += Float(s16) * scale
+                }
+                out[i] = sum * invCh
+            }
+        }
+        return out
+    }
+}
+
+/// Pure incremental transcript range merger & scanned-coverage calculator used for seek-first YouTube scanning.
+public enum TranscriptRangeMerger {
+    public static func merge(
+        existing: [TranscriptSegment],
+        incoming: [TranscriptSegment],
+        replaceStart: Double,
+        replaceEnd: Double
+    ) -> [TranscriptSegment] {
+        let kept = existing.filter { seg in
+            seg.endTime < replaceStart - 0.4 || seg.startTime > replaceEnd + 0.4
+        }
+        return (kept + incoming).sorted { $0.startTime < $1.startTime }
+    }
+
+    public static func coverageFraction(segments: [TranscriptSegment], duration: Double) -> Double {
+        guard !segments.isEmpty, duration > 0 else { return 0 }
+        let sorted = segments
+            .map { max(0, $0.startTime)...max(max(0, $0.startTime) + 0.5, $0.endTime) }
+            .sorted { $0.lowerBound < $1.lowerBound }
+        var merged: [ClosedRange<Double>] = [sorted[0]]
+        for r in sorted.dropFirst() {
+            let last = merged[merged.count - 1]
+            if r.lowerBound <= last.upperBound + 4.0 {
+                merged[merged.count - 1] = last.lowerBound...max(last.upperBound, r.upperBound)
+            } else {
+                merged.append(r)
+            }
+        }
+        let covered = merged.reduce(0.0) { $0 + ($1.upperBound - $1.lowerBound) }
+        return min(1.0, max(0.0, covered / max(1.0, duration)))
+    }
+}

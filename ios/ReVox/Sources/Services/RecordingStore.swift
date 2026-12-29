@@ -78,8 +78,8 @@ public final class RecordingStore: ObservableObject {
                 let hasFakeCopy = session.transcript.contains { seg in
                     legacyFakeMarkers.contains { seg.text.contains($0) }
                 }
-                let needsUpgrade = hasFakeCopy || (session.transcript.isEmpty && session.audioFileName == nil)
-                guard needsUpgrade else { return session }
+                // Only auto-upgrade legacy FAKE demo copy (never overwrite a session the user explicitly cleared for re-scan!)
+                guard hasFakeCopy else { return session }
 
                 if let vid = session.youtubeVideoId,
                    let matchingPreset = YouTubeInputImporter.presets.first(where: {
@@ -132,8 +132,28 @@ public final class RecordingStore: ObservableObject {
         persist()
     }
 
+    public func clearTranscriptForRescan(sessionId: String) {
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
+        sessions[idx].transcript = []
+        sessions[idx].speakers = []
+        clearProgress(sessionId: sessionId)
+        let reconciled = VoicePersonRegistry.reconcile(sessions: sessions, existingPeople: voicePeople)
+        sessions = reconciled.sessions
+        voicePeople = reconciled.people
+        persist()
+    }
+
     public func delete(id: String) {
+        if let removed = sessions.first(where: { $0.id == id }),
+           let audioName = removed.audioFileName {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            let audioURL = base.appendingPathComponent("ReVox/audio", isDirectory: true).appendingPathComponent(audioName)
+            try? FileManager.default.removeItem(at: audioURL)
+        }
         let remaining = sessions.filter { $0.id != id }
+        clearProgress(sessionId: id)
+        refiningSessionIds.remove(id)
         let reconciled = VoicePersonRegistry.reconcile(sessions: remaining, existingPeople: voicePeople)
         sessions = reconciled.sessions
         voicePeople = reconciled.people

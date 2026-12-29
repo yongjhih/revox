@@ -2,6 +2,7 @@ import MapKit
 import SwiftUI
 
 public struct SessionDetailView: View {
+    @Environment(\.dismiss) private var dismiss
     let session: RecordingSession
     @ObservedObject var recorder: AudioRecorderEngine
     @ObservedObject var store: RecordingStore
@@ -26,6 +27,7 @@ public struct SessionDetailView: View {
     @State private var selectedSpeakerId: String? = nil
     @State private var showExportSheet: Bool = false
     @State private var showEditPlaceAlert: Bool = false
+    @State private var showDeleteConfirm: Bool = false
     @State private var draftPlaceName: String = ""
     @State private var isRetranscribing: Bool = false
     @State private var retranscribeMessage: String? = nil
@@ -191,13 +193,47 @@ public struct SessionDetailView: View {
                 }
 
                 if !isLocked {
-                    Button {
-                        showExportSheet = true
+                    Menu {
+                        Button {
+                            clearAndRescanSession()
+                        } label: {
+                            Label("Clear Transcript & Re-Scan", systemImage: "arrow.counterclockwise")
+                        }
+                        Button {
+                            showExportSheet = true
+                        } label: {
+                            Label("Export Markdown", systemImage: "square.and.arrow.up")
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            showDeleteConfirm = true
+                        } label: {
+                            Label("Delete Recording", systemImage: "trash")
+                        }
                     } label: {
-                        Label("Export", systemImage: "square.and.arrow.up")
+                        Label("More", systemImage: "ellipsis.circle")
                     }
                 }
             }
+        }
+        .confirmationDialog(
+            "Delete \"\(session.title)\"?",
+            isPresented: $showDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Delete Recording", role: .destructive) {
+                if isCapturingYouTube {
+                    finishYouTubeScan(pauseVideo: true)
+                }
+                if recorder.playingSessionId == session.id {
+                    recorder.stopPlayback()
+                }
+                store.delete(id: session.id)
+                dismiss()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This removes the recording, its transcript, and any local audio file from this device.")
         }
         .sheet(isPresented: $showExportSheet) {
             NavigationStack {
@@ -983,17 +1019,25 @@ public struct SessionDetailView: View {
                         Text(L("detail.transcript"))
                             .font(.headline)
                         Spacer()
-                        if session.audioFileName != nil {
+                        if session.audioFileName != nil || session.youtubeVideoId != nil {
                             Menu {
-                                Button("Auto-Detect Language (Recommended)") {
-                                    retranscribe(locale: nil)
+                                if session.audioFileName != nil {
+                                    Button("Auto-Detect Language (Recommended)") {
+                                        retranscribe(locale: nil)
+                                    }
+                                    Divider()
+                                    Button("English (en-US)") { retranscribe(locale: "en-US") }
+                                    Button("繁體中文 (zh-TW)") { retranscribe(locale: "zh-TW") }
+                                    Button("简体中文 (zh-CN)") { retranscribe(locale: "zh-CN") }
+                                    Button("日本語 (ja-JP)") { retranscribe(locale: "ja-JP") }
+                                    Button("한국어 (ko-KR)") { retranscribe(locale: "ko-KR") }
+                                    Divider()
                                 }
-                                Divider()
-                                Button("English (en-US)") { retranscribe(locale: "en-US") }
-                                Button("繁體中文 (zh-TW)") { retranscribe(locale: "zh-TW") }
-                                Button("简体中文 (zh-CN)") { retranscribe(locale: "zh-CN") }
-                                Button("日本語 (ja-JP)") { retranscribe(locale: "ja-JP") }
-                                Button("한국어 (ko-KR)") { retranscribe(locale: "ko-KR") }
+                                Button(role: .destructive) {
+                                    clearAndRescanSession()
+                                } label: {
+                                    Label("Clear Transcript & Re-Scan", systemImage: "arrow.counterclockwise")
+                                }
                             } label: {
                                 Label(
                                     (isRetranscribing || store.refiningSessionIds.contains(session.id)) ? "Refining..." : L("detail.retranscribe"),
@@ -1179,6 +1223,25 @@ public struct SessionDetailView: View {
                     replaceEnd: spanEnd
                 )
             }
+        }
+    }
+
+    private func clearAndRescanSession() {
+        if isCapturingYouTube {
+            finishYouTubeScan(pauseVideo: true)
+        }
+        completedScanRanges = []
+        retranscribeMessage = nil
+        store.clearTranscriptForRescan(sessionId: session.id)
+
+        if session.audioFileName != nil {
+            // Local recording: immediately re-run full-file SpeechAnalyzer with auto language detection
+            retranscribe(locale: nil)
+        } else if session.youtubeVideoId != nil {
+            // YouTube session: cleared to 0% scanned — enable Auto-Scan and start scanning from current seek position!
+            ytAutoScanOnPlay = true
+            retranscribeMessage = "Cleared transcript. Scanning fresh from \(TimecodeFormatter.format(activePlaybackTime))..."
+            beginYouTubeScan(from: activePlaybackTime, triggerPlay: true)
         }
     }
 

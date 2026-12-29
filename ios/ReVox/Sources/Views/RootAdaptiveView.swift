@@ -393,11 +393,40 @@ public struct RootAdaptiveView: View {
                     ForEach(filteredSessions) { session in
                         sessionRow(session, isSplitView: isSplitView)
                             .tag(session.id)
-                    }
-                    .onDelete { offsets in
-                        for idx in offsets {
-                            store.delete(id: filteredSessions[idx].id)
-                        }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button(role: .destructive) {
+                                    if recorder.playingSessionId == session.id {
+                                        if session.youtubeVideoId != nil { listYtPauseTrigger += 1 }
+                                        recorder.stopPlayback()
+                                    }
+                                    store.delete(id: session.id)
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+
+                                Button {
+                                    clearAndRescanFromList(session)
+                                } label: {
+                                    Label("Re-Scan", systemImage: "arrow.counterclockwise")
+                                }
+                                .tint(Color(red: 0.16, green: 0.62, blue: 0.56))
+                            }
+                            .contextMenu {
+                                Button {
+                                    clearAndRescanFromList(session)
+                                } label: {
+                                    Label("Clear Transcript & Re-Scan", systemImage: "arrow.counterclockwise")
+                                }
+                                Button(role: .destructive) {
+                                    if recorder.playingSessionId == session.id {
+                                        if session.youtubeVideoId != nil { listYtPauseTrigger += 1 }
+                                        recorder.stopPlayback()
+                                    }
+                                    store.delete(id: session.id)
+                                } label: {
+                                    Label("Delete Recording", systemImage: "trash")
+                                }
+                            }
                     }
                 }
             }
@@ -468,6 +497,20 @@ public struct RootAdaptiveView: View {
             if session.youtubeVideoId != nil && recorder.playingSessionId == session.id {
                 listYtPauseTrigger += 1
             }
+            pushedDetailSessionId = session.id
+        }
+    }
+
+    private func clearAndRescanFromList(_ session: RecordingSession) {
+        if recorder.playingSessionId == session.id {
+            if session.youtubeVideoId != nil { listYtPauseTrigger += 1 }
+            recorder.stopPlayback()
+        }
+        store.clearTranscriptForRescan(sessionId: session.id)
+        if session.audioFileName != nil {
+            schedulePostRecordingRefinement(for: session)
+        } else if session.youtubeVideoId != nil {
+            // Open Details so user can seek anywhere and press Play to scan fresh via ReplayKit .audioApp
             pushedDetailSessionId = session.id
         }
     }
