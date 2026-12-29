@@ -73,7 +73,14 @@ public final class RecordingStore: ObservableObject {
                 "今天用這段 YouTube 測試輸入來驗證 ReVox",
                 "YouTube test input loaded ("
             ]
-            rawSessions = decoded.map { session in
+            rawSessions = decoded.map { raw in
+                var session = raw
+                if session.title.hasPrefix("Recording ") {
+                    let stripped = String(session.title.dropFirst("Recording ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !stripped.isEmpty {
+                        session.title = stripped
+                    }
+                }
                 guard session.sourceKind == .youtube else { return session }
                 let hasFakeCopy = session.transcript.contains { seg in
                     legacyFakeMarkers.contains { seg.text.contains($0) }

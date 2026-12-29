@@ -1506,6 +1506,6 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     private static func defaultTitle() -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "MMM d, HH:mm"
-        return "Recording \(formatter.string(from: Date()))"
+        return formatter.string(from: Date())
     }
 }
