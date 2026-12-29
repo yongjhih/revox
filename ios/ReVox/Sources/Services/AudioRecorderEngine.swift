@@ -1,7 +1,9 @@
 import AVFoundation
 import Combine
+import CoreMedia
 import Foundation
 import os
+import ReplayKit
 import UIKit
 
 @MainActor
@@ -70,7 +72,13 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     )
     private let activityClassifier = AcousticActivityClassifier()
     private let sleepAnalyzer = SleepBreathingAnalyzer()
+    private final class AudioFileBox: @unchecked Sendable {
+        var file: AVAudioFile?
+    }
+
     private var simulatedCaptureMode: Bool = false
+    private var appAudioCaptureMode: Bool = false
+    private let appAudioFileLock = OSAllocatedUnfairLock<AudioFileBox>(initialState: AudioFileBox())
     private let diarizer = VoiceDiarizer()
     private var micModeTimer: Timer?
 
@@ -329,6 +337,264 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         onTelemetryTick?()
     }
 
+    /// Captures pure digital in-app audio output (e.g. embedded YouTube playback) directly via Apple's
+    /// official `ReplayKit` (`RPSampleBufferType.audioApp`) with the physical microphone disabled.
+    /// Falls back to standard mic capture only if ReplayKit is unavailable or declined.
+    public func startAppAudioCapture(
+        title: String? = nil,
+        localeIdentifier: String = "zh-TW",
+        autoDetectLanguage: Bool = false,
+        candidateLocales: [String] = []
+    ) async {
+        guard !isRecording else { return }
+        stopPlayback()
+        lastError = nil
+
+        _ = await transcriber.requestAuthorization()
+        transcriber.configureRecognizer(
+            localeIdentifier: localeIdentifier,
+            autoDetect: autoDetectLanguage,
+            candidateLocales: candidateLocales
+        )
+
+        let sessionTitle = (title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? Self.defaultTitle()
+        activeSessionTitle = sessionTitle
+        activeSourceKind = .youtube
+        activeLockWithPasskey = false
+        activeLocation = nil
+        elapsed = 0
+        liveSamples = []
+        liveSegments = []
+        liveBookmarks = []
+        liveSpeakers = []
+        currentSpeakerId = nil
+        liveSnoreCount = 0
+        liveBreathingPauseCount = 0
+        diarizer.reset()
+        activityClassifier.reset()
+        sleepAnalyzer.reset()
+        writtenFramesLock.withLock { $0 = (0, 48000) }
+        pcmAccumulatorLock.withLock { $0.samples.removeAll(keepingCapacity: true) }
+        recordingStartDate = Date()
+
+        // Use pure `.playback` with `.mixWithOthers` so WKWebView YouTube plays at full fidelity
+        // through speaker OR AirPods while ReplayKit taps digital `.audioApp` directly!
+        do {
+            let avSession = AVAudioSession.sharedInstance()
+            try avSession.setCategory(.playback, mode: .default, options: [.mixWithOthers, .allowBluetoothA2DP, .allowAirPlay])
+            try avSession.setActive(true)
+        } catch {}
+
+        let rp = RPScreenRecorder.shared()
+        guard rp.isAvailable else {
+            await startRecording(
+                title: sessionTitle,
+                localeIdentifier: localeIdentifier,
+                autoDetectLanguage: autoDetectLanguage,
+                candidateLocales: candidateLocales,
+                sourceKind: .youtube
+            )
+            return
+        }
+
+        rp.isMicrophoneEnabled = false
+        let fileName = "revox-app-\(Int(Date().timeIntervalSince1970)).caf"
+        let fileURL = audioDirectoryURL().appendingPathComponent(fileName)
+        self.activeFileName = fileName
+        self.appAudioFileLock.withLock { $0.file = nil }
+
+        let startedError: Error? = await withCheckedContinuation { continuation in
+            var resumed = false
+            rp.startCapture { [weak self] sampleBuffer, bufferType, _ in
+                guard let self, bufferType == .audioApp else { return }
+                self.handleReplayKitAppAudio(sampleBuffer: sampleBuffer, destinationURL: fileURL)
+            } completionHandler: { error in
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume(returning: error)
+            }
+        }
+
+        if let startedError {
+            self.activeFileName = nil
+            self.lastError = "App Audio capture unavailable (\(startedError.localizedDescription)); falling back to mic."
+            await startRecording(
+                title: sessionTitle,
+                localeIdentifier: localeIdentifier,
+                autoDetectLanguage: autoDetectLanguage,
+                candidateLocales: candidateLocales,
+                sourceKind: .youtube
+            )
+            return
+        }
+
+        appAudioCaptureMode = true
+        simulatedCaptureMode = false
+        activeChannelCount = 1
+        activeInputRouteName = "YouTube App Audio (Direct)"
+        transcriber.start(startTime: 0)
+        isRecording = true
+        isPaused = false
+        startSamplingTimer()
+        onTelemetryTick?()
+    }
+
+    /// Converts ReplayKit `.audioApp` CMSampleBuffer (often Big-Endian Int16 stereo interleaved!)
+    /// into clean Little-Endian Float32 mono AVAudioPCMBuffer for SpeechAnalyzer, CAF writing, and VAD.
+    nonisolated private func handleReplayKitAppAudio(sampleBuffer: CMSampleBuffer, destinationURL: URL) {
+        guard let pcm = Self.convertCMSampleBufferToMonoFloatPCM(sampleBuffer) else { return }
+        let frames = Int(pcm.frameLength)
+        guard frames > 0 else { return }
+
+        // Lazily open CAF output file matching the exact sample rate delivered by ReplayKit
+        appAudioFileLock.withLock { box in
+            if box.file == nil {
+                box.file = try? AVAudioFile(forWriting: destinationURL, settings: pcm.format.settings)
+            }
+            try? box.file?.write(from: pcm)
+        }
+
+        let sr = pcm.format.sampleRate
+        writtenFramesLock.withLock { st in
+            st.frames += Int64(frames)
+            if sr > 0 { st.sampleRate = sr }
+        }
+
+        // Deliver pure digital YouTube audio straight to SpeechAnalyzer (zero mic!)
+        transcriber.append(buffer: pcm)
+
+        if let ch0 = pcm.floatChannelData?[0] {
+            var mono = [Float](repeating: 0, count: frames)
+            for i in 0..<frames { mono[i] = ch0[i] }
+            let monoSlice = mono
+            pcmAccumulatorLock.withLock { st in
+                st.sampleRate = sr
+                st.samples.append(contentsOf: monoSlice)
+                let maxCap = Int(sr * 0.6)
+                if st.samples.count > maxCap {
+                    st.samples.removeFirst(st.samples.count - maxCap)
+                }
+            }
+        }
+    }
+
+    /// Byte-order-safe converter from ReplayKit `CMSampleBuffer` (Big/Little Endian Int16, Int32, or Float32;
+    /// interleaved or non-interleaved; 1ch or 2ch) into standard Little-Endian Float32 mono `AVAudioPCMBuffer`.
+    nonisolated private static func convertCMSampleBufferToMonoFloatPCM(_ sampleBuffer: CMSampleBuffer) -> AVAudioPCMBuffer? {
+        guard let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc) else {
+            return nil
+        }
+        let asbd = asbdPtr.pointee
+        let frameCount = CMSampleBufferGetNumSamples(sampleBuffer)
+        guard frameCount > 0, asbd.mSampleRate > 0, asbd.mChannelsPerFrame > 0 else { return nil }
+
+        let channels = Int(asbd.mChannelsPerFrame)
+        let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+        let isSignedInt = (asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0
+        let isBigEndian = (asbd.mFormatFlags & kAudioFormatFlagIsBigEndian) != 0
+        let isNonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+
+        let bufferListSize = MemoryLayout<AudioBufferList>.size + max(0, (isNonInterleaved ? channels - 1 : 0)) * MemoryLayout<AudioBuffer>.size
+        let rawABL = UnsafeMutableRawPointer.allocate(byteCount: bufferListSize, alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { rawABL.deallocate() }
+        let ablPtr = rawABL.bindMemory(to: AudioBufferList.self, capacity: 1)
+
+        var blockBuffer: CMBlockBuffer?
+        let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: nil,
+            bufferListOut: ablPtr,
+            bufferListSize: bufferListSize,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            blockBufferOut: &blockBuffer
+        )
+        guard status == noErr else { return nil }
+
+        guard let monoFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: asbd.mSampleRate, channels: 1, interleaved: false),
+              let outBuffer = AVAudioPCMBuffer(pcmFormat: monoFormat, frameCapacity: AVAudioFrameCount(frameCount)),
+              let dst = outBuffer.floatChannelData?[0] else {
+            return nil
+        }
+        outBuffer.frameLength = AVAudioFrameCount(frameCount)
+
+        let buffers = UnsafeMutableAudioBufferListPointer(ablPtr)
+        guard !buffers.isEmpty else { return nil }
+        let invCh = 1.0 / Float(channels)
+
+        if isFloat && asbd.mBitsPerChannel == 32 {
+            if isNonInterleaved {
+                for i in 0..<frameCount { dst[i] = 0 }
+                for ch in 0..<min(channels, buffers.count) {
+                    guard let data = buffers[ch].mData else { continue }
+                    let words = data.bindMemory(to: UInt32.self, capacity: frameCount)
+                    for i in 0..<frameCount {
+                        let bits = isBigEndian ? UInt32(bigEndian: words[i]) : UInt32(littleEndian: words[i])
+                        dst[i] += Float(bitPattern: bits) * invCh
+                    }
+                }
+            } else if let data = buffers[0].mData {
+                let words = data.bindMemory(to: UInt32.self, capacity: frameCount * channels)
+                for i in 0..<frameCount {
+                    var sum: Float = 0
+                    for ch in 0..<channels {
+                        let bits = isBigEndian ? UInt32(bigEndian: words[i * channels + ch]) : UInt32(littleEndian: words[i * channels + ch])
+                        sum += Float(bitPattern: bits)
+                    }
+                    dst[i] = sum * invCh
+                }
+            }
+            return outBuffer
+        }
+
+        if isSignedInt && asbd.mBitsPerChannel == 16 {
+            let scale: Float = 1.0 / 32768.0
+            if isNonInterleaved {
+                for i in 0..<frameCount { dst[i] = 0 }
+                for ch in 0..<min(channels, buffers.count) {
+                    guard let data = buffers[ch].mData else { continue }
+                    let words = data.bindMemory(to: Int16.self, capacity: frameCount)
+                    for i in 0..<frameCount {
+                        let val = isBigEndian ? Int16(bigEndian: words[i]) : Int16(littleEndian: words[i])
+                        dst[i] += Float(val) * scale * invCh
+                    }
+                }
+            } else if let data = buffers[0].mData {
+                let words = data.bindMemory(to: Int16.self, capacity: frameCount * channels)
+                for i in 0..<frameCount {
+                    var sum: Float = 0
+                    for ch in 0..<channels {
+                        let val = isBigEndian ? Int16(bigEndian: words[i * channels + ch]) : Int16(littleEndian: words[i * channels + ch])
+                        sum += Float(val) * scale
+                    }
+                    dst[i] = sum * invCh
+                }
+            }
+            return outBuffer
+        }
+
+        if isSignedInt && asbd.mBitsPerChannel == 32 {
+            let scale: Float = 1.0 / 2147483648.0
+            if let data = buffers[0].mData {
+                let words = data.bindMemory(to: Int32.self, capacity: frameCount * channels)
+                for i in 0..<frameCount {
+                    var sum: Float = 0
+                    for ch in 0..<channels {
+                        let val = isBigEndian ? Int32(bigEndian: words[i * channels + ch]) : Int32(littleEndian: words[i * channels + ch])
+                        sum += Float(val) * scale
+                    }
+                    dst[i] = sum * invCh
+                }
+            }
+            return outBuffer
+        }
+
+        return nil
+    }
+
     public func attachLocationToActiveRecording(_ location: RecordingLocation?) {
         if let location {
             activeLocation = location
@@ -369,7 +635,11 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         // Flush any remaining partial speech BEFORE stopping so the final sentence is never dropped.
         transcriber.stop(at: elapsed)
 
-        if !simulatedCaptureMode {
+        if appAudioCaptureMode {
+            appAudioCaptureMode = false
+            RPScreenRecorder.shared().stopCapture { _ in }
+            appAudioFileLock.withLock { $0.file = nil }
+        } else if !simulatedCaptureMode {
             audioEngine.inputNode.removeTap(onBus: 0)
             audioEngine.stop()
             try? audioEngine.inputNode.setVoiceProcessingEnabled(false)

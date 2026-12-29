@@ -429,7 +429,7 @@ public struct SessionDetailView: View {
                                 Circle()
                                     .fill(Color(red: 0.22, green: 0.78, blue: 0.72))
                                     .frame(width: 8, height: 8)
-                                Text("Scanning from \(TimecodeFormatter.format(ytCaptureStartOffset)) · \(recorder.transcriber.activeEngineLabel) (\(recorder.transcriber.localeIdentifier))")
+                                Text("Scanning \(recorder.activeInputRouteName) from \(TimecodeFormatter.format(ytCaptureStartOffset)) · \(recorder.transcriber.activeEngineLabel) (\(recorder.transcriber.localeIdentifier))")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
@@ -940,27 +940,25 @@ public struct SessionDetailView: View {
         .searchable(text: $searchQuery, prompt: "Search transcript or speaker")
     }
 
-    /// Starts incremental live scanning anchored to the user's current seek position (`offset`).
+    /// Starts incremental live scanning from the user's current seek position (`offset`)
+    /// by directly tapping in-app YouTube audio output via Apple ReplayKit (`.audioApp`, mic OFF).
     /// Never wipes out previously scanned parts of the video!
     private func beginYouTubeScan(from offset: Double, triggerPlay: Bool) {
         guard !isCapturingYouTube else { return }
         ytCaptureStartOffset = max(0, offset)
-        // Force `.standard` capture mode so iOS VoiceProcessingIO AEC does NOT cancel YouTube speaker playback!
-        recorder.captureMode = .standard
         isCapturingYouTube = true
 
         let candidates = SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
         let primaryLocale = speechChoice.resolvedLocaleIdentifier(uiLanguage: uiLanguage)
         Task {
-            // 1. Activate AVAudioSession (.playAndRecord + .defaultToSpeaker + .mixWithOthers) FIRST!
-            await recorder.startRecording(
+            // 1. Capture pure digital YouTube app audio output directly via ReplayKit (.audioApp, mic OFF)
+            await recorder.startAppAudioCapture(
                 title: session.title,
                 localeIdentifier: primaryLocale,
                 autoDetectLanguage: speechChoice == .auto,
-                candidateLocales: candidates,
-                sourceKind: .youtube
+                candidateLocales: candidates
             )
-            // 2. THEN trigger YouTube playVideo() AFTER AVAudioSession is active so iOS never interrupts WKWebView!
+            // 2. Trigger YouTube playVideo() AFTER capture session is active so iOS never interrupts WKWebView
             if triggerPlay {
                 try? await Task.sleep(nanoseconds: 200_000_000)
                 if isCapturingYouTube {
