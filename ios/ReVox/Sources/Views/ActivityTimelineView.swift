@@ -40,6 +40,15 @@ public struct ActivityTimelineView: View {
     @AppStorage("revox.uiLanguage") private var uiLanguageRaw: String = AppUILanguage.auto.rawValue
     @State private var scrubPreviewTime: Double?
 
+    // Pinch-to-zoom & pan state (1.0x ... 12.0x)
+    @State private var zoomScale: Double = 1.0
+    @State private var gestureBaseZoom: Double? = nil
+    @State private var gestureAnchorTime: Double? = nil
+    @State private var gestureAnchorViewportFrac: Double = 0.5
+    @State private var leadingFraction: Double = 0.0
+    @State private var panStartLeadingFraction: Double? = nil
+    @State private var isScrubbingPlayhead: Bool = false
+
     private var uiLanguage: AppUILanguage {
         AppUILanguage(rawValue: uiLanguageRaw) ?? .auto
     }
@@ -63,9 +72,34 @@ public struct ActivityTimelineView: View {
     private let activeScanColor = Color(red: 0.22, green: 0.78, blue: 0.72)
     private let trackBg = Color(red: 0.09, green: 0.10, blue: 0.14)
 
+    private var visibleWindow: ClosedRange<Double> {
+        TimelineZoomMath.visibleWindow(duration: max(duration, 1.0), scale: zoomScale, leadingFraction: leadingFraction)
+    }
+
+    private func applyZoom(_ targetScale: Double, anchorTime: Double? = nil, anchorViewportFraction: Double = 0.5) {
+        let clamped = TimelineZoomMath.clampScale(targetScale)
+        let safeDur = max(duration, 1.0)
+        let anchor = anchorTime ?? (scrubPreviewTime ?? currentTime)
+        withAnimation(.interactiveSpring(response: 0.22, dampingFraction: 0.85)) {
+            zoomScale = clamped
+            leadingFraction = TimelineZoomMath.anchoredLeadingFraction(
+                duration: safeDur,
+                newScale: clamped,
+                anchorTime: anchor,
+                anchorViewportFraction: anchorViewportFraction
+            )
+        }
+    }
+
     public var body: some View {
+        let safeDuration = max(duration, 1.0)
+        let window = visibleWindow
+        let visStart = window.lowerBound
+        let visEnd = window.upperBound
+        let visSpan = max(0.2, visEnd - visStart)
+
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .center, spacing: 8) {
                 HStack(spacing: 10) {
                     legendDot(color: speechColor, text: L("activity.speech"))
                     legendDot(color: motionColor, text: L("activity.movement"))
@@ -76,33 +110,98 @@ public struct ActivityTimelineView: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
 
-                Spacer()
+                Spacer(minLength: 4)
+
+                // Compact Pinch / Tap Zoom Controls (1.0x – 12.0x)
+                if !isLiveRecording {
+                    HStack(spacing: 4) {
+                        Button {
+                            applyZoom(zoomScale / 1.6)
+                        } label: {
+                            Image(systemName: "minus.magnifyingglass")
+                                .font(.caption2.weight(.semibold))
+                                .frame(width: 24, height: 22)
+                        }
+                        .disabled(zoomScale <= 1.01)
+
+                        Button {
+                            applyZoom(zoomScale > 1.05 ? 1.0 : 3.0)
+                        } label: {
+                            Text(String(format: "%.1fx", zoomScale))
+                                .font(.caption2.monospacedDigit().weight(.bold))
+                                .frame(minWidth: 32, minHeight: 22)
+                        }
+                        .accessibilityLabel(L("timeline.zoom_reset"))
+
+                        Button {
+                            applyZoom(zoomScale * 1.6)
+                        } label: {
+                            Image(systemName: "plus.magnifyingglass")
+                                .font(.caption2.weight(.semibold))
+                                .frame(width: 24, height: 22)
+                        }
+                        .disabled(zoomScale >= TimelineZoomMath.maxScale - 0.05)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(zoomScale > 1.05 ? Color.accentColor : .secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color(.secondarySystemFill), in: Capsule())
+                }
 
                 Text("\(TimecodeFormatter.format(scrubPreviewTime ?? currentTime, showTenths: true)) / \(TimecodeFormatter.format(duration, showTenths: true))")
-                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                    .font(.caption.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.primary)
             }
 
             GeometryReader { geo in
+                let padX: CGFloat = 12
+                let plotW = max(1, geo.size.width - padX * 2)
+                let ticks = TimelineZoomMath.tickTimestamps(
+                    duration: safeDuration,
+                    visibleStart: visStart,
+                    visibleEnd: visEnd,
+                    targetTickCount: 5
+                )
+
                 ZStack(alignment: .bottom) {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(trackBg)
 
                     Canvas { context, size in
-                        let padX: CGFloat = 12
-                        let plotW = max(1, size.width - padX * 2)
+                        let cPlotW = max(1, size.width - padX * 2)
                         let topBandY: CGFloat = 8
                         let plotTop: CGFloat = 20
-                        let plotBottom = size.height - 20
+                        let plotBottom = size.height - 22
                         let plotH = max(20, plotBottom - plotTop)
-                        let safeDuration = max(duration, 1)
 
-                        // Top flat activity bands for immediate visual scan
+                        func xForTime(_ t: Double) -> CGFloat {
+                            padX + CGFloat((t - visStart) / visSpan) * cPlotW
+                        }
+
+                        // Subtle minimap viewport rail at top when zoomed in
+                        if zoomScale > 1.02 {
+                            let railY: CGFloat = 2
+                            context.fill(
+                                Path(CGRect(x: padX, y: railY, width: cPlotW, height: 2.5)),
+                                with: .color(Color.white.opacity(0.12))
+                            )
+                            let thumbX = padX + CGFloat(visStart / safeDuration) * cPlotW
+                            let thumbW = max(16, CGFloat(visSpan / safeDuration) * cPlotW)
+                            context.fill(
+                                Path(roundedRect: CGRect(x: thumbX, y: railY, width: thumbW, height: 2.5), cornerRadius: 1.5),
+                                with: .color(Color.accentColor.opacity(0.85))
+                            )
+                        }
+
+                        // Top flat activity bands (clipped to visible zoomed window)
                         for spike in spikes {
                             if let f = filter.activityKind, spike.kind != f { continue }
-                            let x1 = padX + (spike.startTime / safeDuration) * plotW
-                            let x2 = padX + (spike.endTime / safeDuration) * plotW
+                            if spike.endTime < visStart || spike.startTime > visEnd { continue }
+                            let x1 = max(padX, xForTime(spike.startTime))
+                            let x2 = min(padX + cPlotW, xForTime(spike.endTime))
                             let rect = CGRect(x: x1, y: topBandY, width: max(3, x2 - x1), height: 4)
                             context.fill(Path(rect), with: .color(spike.kind == .speech ? speechColor : motionColor))
                         }
@@ -111,21 +210,21 @@ public struct ActivityTimelineView: View {
                         let scanTrackY = plotBottom + 1
                         if !scannedRanges.isEmpty || activeScanRange != nil {
                             context.fill(
-                                Path(CGRect(x: padX, y: scanTrackY, width: plotW, height: 3)),
+                                Path(CGRect(x: padX, y: scanTrackY, width: cPlotW, height: 3)),
                                 with: .color(Color.white.opacity(0.10))
                             )
                             for range in scannedRanges {
-                                let x1 = padX + min(1, max(0, range.lowerBound / safeDuration)) * plotW
-                                let x2 = padX + min(1, max(0, range.upperBound / safeDuration)) * plotW
+                                if range.upperBound < visStart || range.lowerBound > visEnd { continue }
+                                let x1 = max(padX, xForTime(range.lowerBound))
+                                let x2 = min(padX + cPlotW, xForTime(range.upperBound))
                                 context.fill(
                                     Path(CGRect(x: x1, y: scanTrackY, width: max(3, x2 - x1), height: 3.5)),
                                     with: .color(scannedColor)
                                 )
                             }
-                            if let active = activeScanRange {
-                                let x1 = padX + min(1, max(0, active.lowerBound / safeDuration)) * plotW
-                                let x2 = padX + min(1, max(0, active.upperBound / safeDuration)) * plotW
-                                // Soft highlight column + bright progress bar showing live scan frontier from seek point
+                            if let active = activeScanRange, active.upperBound >= visStart && active.lowerBound <= visEnd {
+                                let x1 = max(padX, xForTime(active.lowerBound))
+                                let x2 = min(padX + cPlotW, xForTime(active.upperBound))
                                 context.fill(
                                     Path(CGRect(x: x1, y: plotTop, width: max(2, x2 - x1), height: plotH)),
                                     with: .color(activeScanColor.opacity(0.14))
@@ -137,13 +236,15 @@ public struct ActivityTimelineView: View {
                             }
                         }
 
-                        // Acoustic energy bars positioned by exact `sample.time / safeDuration` (never drifts on pauses or background timer throttling)
+                        // Acoustic energy bars mapped dynamically into `[visStart, visEnd]`
                         if !samples.isEmpty {
-                            let nominalStep = plotW / CGFloat(samples.count)
-                            let barW = max(2, nominalStep - 1.2)
-                            for sample in samples {
-                                let frac = min(1.0, max(0.0, sample.time / safeDuration))
-                                let x = padX + CGFloat(frac) * max(0, plotW - barW)
+                            let visibleSamples = samples.filter { $0.time >= visStart - 0.5 && $0.time <= visEnd + 0.5 }
+                            let sampleStepSec = samples.count > 1 ? max(0.05, safeDuration / Double(samples.count)) : 0.2
+                            let barW = min(14, max(2.0, CGFloat(sampleStepSec / visSpan) * cPlotW * 0.78))
+                            for sample in visibleSamples {
+                                let x = xForTime(sample.time) - barW / 2
+                                if x + barW < padX || x > padX + cPlotW { continue }
+                                let clampedX = max(padX, min(padX + cPlotW - barW, x))
                                 let barH = max(4, CGFloat(sample.level) * plotH)
                                 let y = plotBottom - barH
                                 let dimmed = filter.activityKind != nil && filter.activityKind != sample.kind
@@ -154,61 +255,154 @@ public struct ActivityTimelineView: View {
                                 case .quiet: color = quietColor
                                 }
                                 context.fill(
-                                    Path(CGRect(x: x, y: y, width: barW, height: barH)),
+                                    Path(roundedRect: CGRect(x: clampedX, y: y, width: barW, height: barH), cornerRadius: barW >= 4 ? 1.5 : 0.5),
                                     with: .color(color.opacity(dimmed ? 0.2 : 1.0))
                                 )
                             }
                         }
 
-                        // Bookmark pins
-                        for bm in bookmarks {
-                            let bx = padX + (bm.time / safeDuration) * plotW
+                        // Bookmark pins inside visible window
+                        for bm in bookmarks where bm.time >= visStart && bm.time <= visEnd {
+                            let bx = xForTime(bm.time)
                             context.fill(
                                 Path(CGRect(x: bx - 1, y: topBandY - 1, width: 2, height: plotBottom - topBandY)),
                                 with: .color(.accentColor)
                             )
                         }
 
-                        // Playhead
+                        // Playhead + top grip pill when inside visible window
                         let activeTime = scrubPreviewTime ?? currentTime
-                        let px = padX + min(1, max(0, activeTime / safeDuration)) * plotW
-                        context.fill(
-                            Path(CGRect(x: px - 1, y: 2, width: 2, height: plotBottom)),
-                            with: .color(.white)
-                        )
-                    }
-
-                    HStack {
-                        ForEach([0.0, 0.25, 0.5, 0.75, 1.0], id: \.self) { frac in
-                            if frac > 0 { Spacer() }
-                            Text(TimecodeFormatter.format(duration * frac))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(Color.white.opacity(0.62))
+                        if activeTime >= visStart - 0.05 && activeTime <= visEnd + 0.05 {
+                            let px = max(padX, min(padX + cPlotW, xForTime(activeTime)))
+                            context.fill(
+                                Path(CGRect(x: px - 1, y: 6, width: 2, height: plotBottom - 4)),
+                                with: .color(.white)
+                            )
+                            context.fill(
+                                Path(ellipseIn: CGRect(x: px - 4.5, y: 4, width: 9, height: 9)),
+                                with: .color(.white)
+                            )
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 5)
+
+                    // Dynamic Timecode Ticks synced with zoomed window
+                    ZStack(alignment: .leading) {
+                        ForEach(ticks, id: \.self) { tick in
+                            let frac = (tick - visStart) / visSpan
+                            let tx = padX + CGFloat(frac) * plotW
+                            Text(TimecodeFormatter.format(tick, showTenths: visSpan < 10))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(Color.white.opacity(0.65))
+                                .position(x: min(geo.size.width - 24, max(24, tx)), y: 8)
+                        }
+                    }
+                    .frame(height: 16)
+                    .padding(.bottom, 3)
                 }
                 .contentShape(Rectangle())
+                // Double-tap zooms in to 3x around tap or resets back to 1x
+                .onTapGesture(count: 2) { location in
+                    guard !isLiveRecording else { return }
+                    let ratio = min(1, max(0, (location.x - padX) / plotW))
+                    let tappedTime = visStart + ratio * visSpan
+                    if zoomScale > 1.05 {
+                        applyZoom(1.0, anchorTime: tappedTime, anchorViewportFraction: ratio)
+                    } else {
+                        applyZoom(3.0, anchorTime: tappedTime, anchorViewportFraction: ratio)
+                    }
+                }
+                // Single-tap immediately seeks to exact zoomed timestamp
+                .onTapGesture(count: 1) { location in
+                    guard !isLiveRecording else { return }
+                    let ratio = min(1, max(0, (location.x - padX) / plotW))
+                    let target = min(safeDuration, max(0, visStart + ratio * visSpan))
+                    onSeek(target)
+                }
+                // Drag: at 1x scrubs directly; when zoomed in, dragging near playhead scrubs, dragging elsewhere pans the zoomed waveform!
                 .gesture(
-                    DragGesture(minimumDistance: 0)
+                    DragGesture(minimumDistance: 6)
                         .onChanged { value in
                             guard !isLiveRecording else { return }
-                            let padX: CGFloat = 12
-                            let ratio = min(1, max(0, (value.location.x - padX) / max(1, geo.size.width - padX * 2)))
-                            let target = ratio * max(duration, 0.1)
-                            scrubPreviewTime = target
-                            onSeek(target)
+                            if zoomScale <= 1.02 {
+                                let ratio = min(1, max(0, (value.location.x - padX) / plotW))
+                                let target = ratio * safeDuration
+                                scrubPreviewTime = target
+                                onSeek(target)
+                            } else {
+                                if panStartLeadingFraction == nil && !isScrubbingPlayhead {
+                                    let activeT = scrubPreviewTime ?? currentTime
+                                    let playheadX = padX + CGFloat((activeT - visStart) / visSpan) * plotW
+                                    if abs(value.startLocation.x - playheadX) <= 24 {
+                                        isScrubbingPlayhead = true
+                                    } else {
+                                        panStartLeadingFraction = leadingFraction
+                                    }
+                                }
+                                if isScrubbingPlayhead {
+                                    let ratio = min(1, max(0, (value.location.x - padX) / plotW))
+                                    let target = min(safeDuration, max(0, visStart + ratio * visSpan))
+                                    scrubPreviewTime = target
+                                    onSeek(target)
+                                } else if let baseLeading = panStartLeadingFraction {
+                                    let deltaFrac = Double(-value.translation.width / plotW) * (visSpan / safeDuration)
+                                    let maxLeading = max(0.0, 1.0 - (1.0 / zoomScale))
+                                    leadingFraction = min(maxLeading, max(0.0, baseLeading + deltaFrac))
+                                }
+                            }
                         }
                         .onEnded { _ in
                             scrubPreviewTime = nil
+                            panStartLeadingFraction = nil
+                            isScrubbingPlayhead = false
+                        }
+                )
+                // Two-finger Pinch-to-Zoom (anchored directly between your fingers!)
+                .simultaneousGesture(
+                    MagnifyGesture()
+                        .onChanged { value in
+                            guard !isLiveRecording else { return }
+                            if gestureBaseZoom == nil {
+                                gestureBaseZoom = zoomScale
+                                let anchorFrac = min(1.0, max(0.0, Double(value.startAnchor.x)))
+                                gestureAnchorViewportFrac = anchorFrac
+                                gestureAnchorTime = visStart + anchorFrac * visSpan
+                            }
+                            let nextScale = TimelineZoomMath.clampScale((gestureBaseZoom ?? 1.0) * Double(value.magnification))
+                            zoomScale = nextScale
+                            leadingFraction = TimelineZoomMath.anchoredLeadingFraction(
+                                duration: safeDuration,
+                                newScale: nextScale,
+                                anchorTime: gestureAnchorTime ?? currentTime,
+                                anchorViewportFraction: gestureAnchorViewportFrac
+                            )
+                        }
+                        .onEnded { _ in
+                            gestureBaseZoom = nil
+                            gestureAnchorTime = nil
+                            if zoomScale < 1.04 {
+                                applyZoom(1.0)
+                            }
                         }
                 )
             }
-            .frame(height: 112)
+            .frame(height: 122)
+            .onChange(of: currentTime) { _, newTime in
+                // Auto-follow playhead smoothly while playing when zoomed in (unless user is actively panning)
+                guard isPlaying, zoomScale > 1.05, panStartLeadingFraction == nil, gestureBaseZoom == nil else { return }
+                let w = visibleWindow
+                let margin = (w.upperBound - w.lowerBound) * 0.12
+                if newTime > w.upperBound - margin || newTime < w.lowerBound {
+                    leadingFraction = TimelineZoomMath.anchoredLeadingFraction(
+                        duration: max(duration, 1.0),
+                        newScale: zoomScale,
+                        anchorTime: newTime,
+                        anchorViewportFraction: 0.25
+                    )
+                }
+            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Visual speech and movement seek timeline")
-            .accessibilityValue("\(TimecodeFormatter.format(currentTime, showTenths: true)) of \(TimecodeFormatter.format(duration, showTenths: true))")
+            .accessibilityValue("\(TimecodeFormatter.format(currentTime, showTenths: true)) of \(TimecodeFormatter.format(duration, showTenths: true)), zoom \(String(format: "%.1fx", zoomScale))")
 
             if !isLiveRecording {
                 Picker(L("activity.all"), selection: $filter) {

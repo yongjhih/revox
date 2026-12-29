@@ -21,6 +21,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     /// Directly published on AudioRecorderEngine so every single interim word from SpeechAnalyzer
     /// triggers an instant SwiftUI render (eliminating the 200ms timer lag from nested ObservableObject!).
     @Published public private(set) var livePartialTranscript: String = ""
+    @Published public private(set) var liveContextRefinementNote: String? = nil
     @Published public private(set) var liveBookmarks: [BookmarkMarker] = []
     @Published public var sleepMonitorEnabled: Bool = false
     @Published public private(set) var liveSnoreCount: Int = 0
@@ -83,6 +84,22 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     private var appAudioCaptureMode: Bool = false
     private let appAudioFileLock = OSAllocatedUnfairLock<AudioFileBox>(initialState: AudioFileBox())
     private let diarizer = VoiceDiarizer()
+    private var knownPeopleSnapshot: [VoicePerson] = []
+    private var activeCandidateLocales: [String] = ["en-US", "zh-TW"]
+    private var backfilledLiveSegmentIds: Set<String> = []
+    private var isBackfillingLiveContext: Bool = false
+
+    /// 30-second rolling 16 kHz mono ring buffer enabling lock-free real-time retroactive
+    /// contextual re-transcription of earlier segments while recording continues uninterrupted.
+    private struct RollingContextBuffer {
+        var samples: [Float] = []
+        var endTimeSeconds: Double = 0
+        let sampleRate: Double = 16_000
+        let maxSeconds: Double = 30.0
+    }
+    private let rollingContextLock = OSAllocatedUnfairLock<RollingContextBuffer>(
+        initialState: RollingContextBuffer()
+    )
     private var micModeTimer: Timer?
     private var cancellables: Set<AnyCancellable> = []
 
@@ -106,26 +123,23 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         }
         transcriber.onLanguageHotSwapped = { [weak self] newLocale in
             guard let self else { return }
-            // Prune low-quality wrong-language segments emitted before auto-detection locked onto the spoken language.
-            self.liveSegments.removeAll { seg in
-                SpeechTranscriptScorer.scoreQuality(
-                    text: seg.text,
-                    avgConfidence: seg.confidence,
-                    localeIdentifier: newLocale
-                ) < 0.58
-            }
+            // Keep earlier segments and retroactively re-transcribe weak/mismatched ones from our 30s rolling buffer!
+            self.scheduleLiveContextualBackfill(forcedContextLocale: newLocale)
             self.onTelemetryTick?()
         }
         transcriber.onSegmentCommitted = { [weak self] seg in
             guard let self else { return }
             var enriched = seg
+            enriched.localeIdentifier = seg.localeIdentifier ?? self.transcriber.localeIdentifier
             if let spk = self.liveSpeakers.first(where: { $0.id == self.currentSpeakerId }) ?? self.liveSpeakers.last {
                 enriched.speakerId = spk.id
+                enriched.personId = spk.personId
                 enriched.speakerLabel = spk.displayName
                 enriched.voiceEstimate = spk.voiceEstimate
                 enriched.pitchHz = spk.averagePitchHz
             }
             self.liveSegments.append(enriched)
+            self.scheduleLiveContextualBackfill(forcedContextLocale: nil)
             self.onTelemetryTick?()
         }
         refreshAudioRouteInfo()
@@ -290,6 +304,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         localeIdentifier: String = "zh-TW",
         autoDetectLanguage: Bool = false,
         candidateLocales: [String] = [],
+        knownPeople: [VoicePerson] = [],
         sourceKind: RecordingSourceKind = .microphone,
         lockWithPasskey: Bool = false,
         location: RecordingLocation? = nil
@@ -297,6 +312,15 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         guard !isRecording else { return }
         stopPlayback()
         lastError = nil
+        knownPeopleSnapshot = knownPeople
+        activeCandidateLocales = candidateLocales.isEmpty ? [localeIdentifier, "en-US"] : candidateLocales
+        backfilledLiveSegmentIds.removeAll()
+        isBackfillingLiveContext = false
+        liveContextRefinementNote = nil
+        rollingContextLock.withLock { buf in
+            buf.samples.removeAll(keepingCapacity: true)
+            buf.endTimeSeconds = 0
+        }
 
         let granted = await requestMicPermission()
         _ = await transcriber.requestAuthorization()
@@ -1185,6 +1209,9 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
                     }
                 }
                 let sr = buffer.format.sampleRate
+                let writtenTotal = self.writtenFramesLock.withLock { $0.frames }
+                let endSec = sr > 0 ? Double(writtenTotal) / sr : 0
+                self.appendToRollingContextBuffer(mono: mono, sourceSampleRate: sr, endTimeSeconds: endSec)
                 self.pcmAccumulatorLock.withLock { state in
                     state.sampleRate = sr
                     state.samples.append(contentsOf: mono)
@@ -1281,7 +1308,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
                     )
                     detectedSpeakerId = profile.id
                     self.currentSpeakerId = profile.id
-                    self.liveSpeakers = self.diarizer.currentSpeakers()
+                    self.liveSpeakers = self.enrichLiveSpeakersWithKnownPeople(self.diarizer.currentSpeakers())
                 }
 
                 self.currentDb = decision.rmsDb
@@ -1299,6 +1326,179 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
                 )
                 self.liveSamples.append(sample)
                 self.onTelemetryTick?()
+            }
+        }
+    }
+
+    // MARK: - Live Known-Person Matching & Contextual Retroactive Backfill
+
+    private func enrichLiveSpeakersWithKnownPeople(_ rawSpeakers: [SpeakerProfile]) -> [SpeakerProfile] {
+        guard !knownPeopleSnapshot.isEmpty else { return rawSpeakers }
+        var usedPersonIds: Set<String> = []
+        return rawSpeakers.map { spk in
+            var copy = spk
+            if let matched = VoicePersonRegistry.matchKnownPerson(
+                pitchHz: spk.averagePitchHz,
+                voiceEstimate: spk.voiceEstimate,
+                in: knownPeopleSnapshot.filter { !usedPersonIds.contains($0.id) }
+            ) {
+                usedPersonIds.insert(matched.id)
+                copy.personId = matched.id
+                if matched.name != "Person \(matched.code.dropFirst())" {
+                    copy.displayName = matched.name
+                }
+                copy.avatarSymbol = matched.avatarSymbol
+                copy.avatarImageFileName = matched.avatarImageFileName
+                if !matched.habitualLocales.isEmpty {
+                    copy.preferredLocales = matched.habitualLocales
+                }
+            }
+            return copy
+        }
+    }
+
+    nonisolated private func appendToRollingContextBuffer(mono: [Float], sourceSampleRate: Double, endTimeSeconds: Double) {
+        guard !mono.isEmpty, sourceSampleRate > 0 else { return }
+        let targetSR = 16_000.0
+        let downsampled: [Float]
+        if abs(sourceSampleRate - targetSR) < 100 {
+            downsampled = mono
+        } else {
+            let ratio = sourceSampleRate / targetSR
+            let outCount = max(1, Int(Double(mono.count) / ratio))
+            var out = [Float](repeating: 0, count: outCount)
+            for i in 0..<outCount {
+                let srcIdx = min(mono.count - 1, Int(Double(i) * ratio))
+                out[i] = mono[srcIdx]
+            }
+            downsampled = out
+        }
+
+        rollingContextLock.withLock { buf in
+            buf.samples.append(contentsOf: downsampled)
+            let maxCount = Int(buf.sampleRate * buf.maxSeconds)
+            if buf.samples.count > maxCount {
+                buf.samples.removeFirst(buf.samples.count - maxCount)
+            }
+            buf.endTimeSeconds = endTimeSeconds
+        }
+    }
+
+    private func writeRollingSliceToTempCAF(startTime: Double, endTime: Double) -> URL? {
+        let padStart = max(0, startTime - 0.20)
+        let padEnd = endTime + 0.25
+        let snapshot: (slice: [Float], sr: Double)? = rollingContextLock.withLock { buf in
+            guard !buf.samples.isEmpty else { return nil }
+            let bufDuration = Double(buf.samples.count) / buf.sampleRate
+            let bufStart = max(0, buf.endTimeSeconds - bufDuration)
+            guard padEnd > bufStart + 0.3, padStart < buf.endTimeSeconds else { return nil }
+            let i0 = max(0, Int((padStart - bufStart) * buf.sampleRate))
+            let i1 = min(buf.samples.count, Int((padEnd - bufStart) * buf.sampleRate))
+            guard i1 - i0 >= Int(buf.sampleRate * 0.45) else { return nil }
+            return (Array(buf.samples[i0..<i1]), buf.sampleRate)
+        }
+        guard let snapshot,
+              let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: snapshot.sr, channels: 1, interleaved: false),
+              let pcm = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(snapshot.slice.count)),
+              let dst = pcm.floatChannelData?[0] else {
+            return nil
+        }
+        pcm.frameLength = AVAudioFrameCount(snapshot.slice.count)
+        for i in 0..<snapshot.slice.count { dst[i] = snapshot.slice[i] }
+
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("revox-ctx-\(UUID().uuidString).caf")
+        do {
+            let file = try AVAudioFile(forWriting: tempURL, settings: fmt.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+            try file.write(from: pcm)
+            return tempURL
+        } catch {
+            return nil
+        }
+    }
+
+    /// Retroactively re-transcribes recent low-quality or language-mismatched live segments using the
+    /// evolving conversation context + identified speaker's habitual languages (non-blocking, ring-buffer backed).
+    private func scheduleLiveContextualBackfill(forcedContextLocale: String?) {
+        guard isRecording, !simulatedCaptureMode, !isBackfillingLiveContext, !liveSegments.isEmpty else { return }
+
+        var speakerHabits: [String: [String]] = [:]
+        for spk in liveSpeakers {
+            if let prefs = spk.preferredLocales, !prefs.isEmpty {
+                speakerHabits[spk.id] = prefs
+            }
+        }
+        var priorities = activeCandidateLocales
+        if let forced = forcedContextLocale, !forced.isEmpty {
+            priorities.removeAll { $0 == forced }
+            priorities.insert(forced, at: 0)
+        }
+
+        let minWindowStart = max(0, elapsed - 28.0)
+        let candidates = SpeakerLanguageContextEngine.retroactiveCorrectionCandidates(
+            segments: liveSegments,
+            sessionLocale: forcedContextLocale ?? transcriber.localeIdentifier,
+            speakerHabitualLocales: speakerHabits,
+            fallbackPriorities: priorities,
+            alreadyRefinedIds: backfilledLiveSegmentIds,
+            minStartTime: minWindowStart,
+            maxCandidates: 2
+        )
+        guard !candidates.isEmpty else { return }
+
+        isBackfillingLiveContext = true
+        for c in candidates {
+            backfilledLiveSegmentIds.insert(c.segment.id)
+        }
+
+        Task {
+            defer { self.isBackfillingLiveContext = false }
+            for candidate in candidates {
+                guard self.isRecording else { break }
+                let seg = candidate.segment
+                guard let sliceURL = self.writeRollingSliceToTempCAF(startTime: seg.startTime, endTime: seg.endTime) else {
+                    continue
+                }
+                defer { try? FileManager.default.removeItem(at: sliceURL) }
+
+                let oldLoc = seg.localeIdentifier ?? self.transcriber.localeIdentifier
+                let oldScore = SpeechTranscriptScorer.scoreQuality(
+                    text: seg.text,
+                    avgConfidence: seg.confidence,
+                    localeIdentifier: oldLoc
+                )
+
+                var bestText: String?
+                var bestLocale: String?
+                var bestScore = oldScore
+
+                for loc in candidate.candidateLocales {
+                    if let rescanned = await SpeechTranscriber.transcribeSegmentSlice(
+                        url: sliceURL,
+                        startTime: 0,
+                        endTime: max(1.0, (seg.endTime - seg.startTime) + 0.45),
+                        localeIdentifier: loc
+                    ) {
+                        let score = SpeechTranscriptScorer.scoreQuality(
+                            text: rescanned,
+                            avgConfidence: 0.90,
+                            localeIdentifier: loc
+                        )
+                        if score > bestScore + 0.08 {
+                            bestScore = score
+                            bestText = rescanned
+                            bestLocale = loc
+                        }
+                    }
+                }
+
+                if let newText = bestText, let newLocale = bestLocale,
+                   let idx = self.liveSegments.firstIndex(where: { $0.id == seg.id }) {
+                    self.liveSegments[idx].text = newText
+                    self.liveSegments[idx].localeIdentifier = newLocale
+                    self.liveSegments[idx].confidence = max(self.liveSegments[idx].confidence, bestScore)
+                    self.liveContextRefinementNote = "\(TimecodeFormatter.format(seg.startTime)) · \(newLocale)"
+                    self.onTelemetryTick?()
+                }
             }
         }
     }

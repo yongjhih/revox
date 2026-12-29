@@ -164,6 +164,9 @@ public struct SpeakerProfile: Codable, Identifiable, Hashable, Sendable {
     public var averagePitchHz: Double
     public var speakingSeconds: Double
     public var segmentCount: Int
+    public var avatarSymbol: String?
+    public var avatarImageFileName: String?
+    public var preferredLocales: [String]?
 
     public init(
         id: String,
@@ -172,7 +175,10 @@ public struct SpeakerProfile: Codable, Identifiable, Hashable, Sendable {
         voiceEstimate: VoiceGenderEstimate = .neutral,
         averagePitchHz: Double = 0,
         speakingSeconds: Double = 0,
-        segmentCount: Int = 0
+        segmentCount: Int = 0,
+        avatarSymbol: String? = nil,
+        avatarImageFileName: String? = nil,
+        preferredLocales: [String]? = nil
     ) {
         self.id = id
         self.personId = personId
@@ -181,6 +187,9 @@ public struct SpeakerProfile: Codable, Identifiable, Hashable, Sendable {
         self.averagePitchHz = averagePitchHz
         self.speakingSeconds = speakingSeconds
         self.segmentCount = segmentCount
+        self.avatarSymbol = avatarSymbol
+        self.avatarImageFileName = avatarImageFileName
+        self.preferredLocales = preferredLocales
     }
 }
 
@@ -590,5 +599,66 @@ public enum TimecodeFormatter {
             return String(format: "%02d:%02d.%d", mins, secs, tenths)
         }
         return String(format: "%02d:%02d", mins, secs)
+    }
+}
+
+/// Pure geometric helper for interactive pinch-to-zoom & pan on the acoustic waveform timeline.
+public enum TimelineZoomMath {
+    public static let minScale: Double = 1.0
+    public static let maxScale: Double = 12.0
+
+    public static func clampScale(_ scale: Double) -> Double {
+        min(maxScale, max(minScale, scale))
+    }
+
+    /// Computes visible `[start, end]` seconds window given total duration, zoom scale, and leading scroll fraction `0...1`.
+    public static func visibleWindow(
+        duration: Double,
+        scale: Double,
+        leadingFraction: Double
+    ) -> ClosedRange<Double> {
+        let safeDur = max(0.1, duration)
+        let z = clampScale(scale)
+        let span = safeDur / z
+        let maxStart = max(0.0, safeDur - span)
+        let start = min(maxStart, max(0.0, leadingFraction * safeDur))
+        return start...(min(safeDur, start + span))
+    }
+
+    /// Computes the new leading fraction so that `anchorTime` stays at `anchorViewportFraction` (0...1) after zooming.
+    public static func anchoredLeadingFraction(
+        duration: Double,
+        newScale: Double,
+        anchorTime: Double,
+        anchorViewportFraction: Double
+    ) -> Double {
+        let safeDur = max(0.1, duration)
+        let z = clampScale(newScale)
+        guard z > 1.001 else { return 0.0 }
+        let newSpan = safeDur / z
+        let desiredStart = anchorTime - anchorViewportFraction * newSpan
+        let clampedStart = min(max(0.0, safeDur - newSpan), max(0.0, desiredStart))
+        return clampedStart / safeDur
+    }
+
+    /// Chooses clean, readable axis tick intervals (in seconds) based on the visible time span.
+    public static func tickTimestamps(duration: Double, visibleStart: Double, visibleEnd: Double, targetTickCount: Int = 5) -> [Double] {
+        let span = max(0.5, visibleEnd - visibleStart)
+        let rawStep = span / Double(max(2, targetTickCount - 1))
+        let niceSteps: [Double] = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600]
+        let step = niceSteps.first(where: { $0 >= rawStep }) ?? ceil(rawStep / 60.0) * 60.0
+
+        var ticks: [Double] = []
+        let first = ceil(visibleStart / step) * step
+        var t = first
+        while t <= visibleEnd + 0.001 && t <= max(duration, 0.1) + 0.001 {
+            ticks.append(min(max(0, t), max(duration, 0.1)))
+            t += step
+            if ticks.count > 40 { break }
+        }
+        if ticks.isEmpty {
+            ticks = [visibleStart, visibleEnd]
+        }
+        return ticks
     }
 }

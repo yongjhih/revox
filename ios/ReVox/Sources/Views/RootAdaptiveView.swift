@@ -671,6 +671,12 @@ public struct RootAdaptiveView: View {
                         if !session.speakers.isEmpty {
                             Text("·")
                                 .foregroundStyle(.secondary)
+                            HStack(spacing: -5) {
+                                ForEach(session.speakers.prefix(3)) { spk in
+                                    SpeakerAvatarView(speaker: spk, size: 16)
+                                        .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 1))
+                                }
+                            }
                             Text(session.participantSummary.conciseLabel)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -738,12 +744,10 @@ public struct RootAdaptiveView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         if let seg = activeSeg {
-                            if let spkId = seg.speakerId {
-                                Text(spkId)
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 18, height: 18)
-                                    .background(inlineSpeakerColor(for: spkId), in: Circle())
+                            if let spk = session.speakers.first(where: { $0.id == seg.speakerId }) {
+                                SpeakerAvatarView(speaker: spk, size: 20)
+                            } else if let spkId = seg.speakerId {
+                                SpeakerAvatarView(fallbackText: spkId, tintColor: inlineSpeakerColor(for: spkId), size: 20)
                             }
                             Text(seg.speakerLabel)
                                 .font(.caption.weight(.semibold))
@@ -1105,14 +1109,19 @@ public struct RootAdaptiveView: View {
 
                     if !recorder.liveSpeakers.isEmpty {
                         ForEach(recorder.liveSpeakers.prefix(4)) { spk in
-                            Text("\(spk.id)·\(ReVoxL10n.voiceLabel(spk.voiceEstimate, language: uiLanguage))")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(
-                                    recorder.currentSpeakerId == spk.id ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.14),
-                                    in: Capsule()
-                                )
+                            HStack(spacing: 4) {
+                                SpeakerAvatarView(speaker: spk, size: 16)
+                                Text(spk.displayName == "Speaker \(spk.id)" ? "\(spk.id)·\(ReVoxL10n.voiceLabel(spk.voiceEstimate, language: uiLanguage))" : spk.displayName)
+                                    .font(.caption2.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .padding(.leading, 4)
+                            .padding(.trailing, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                recorder.currentSpeakerId == spk.id ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.14),
+                                in: Capsule()
+                            )
                         }
                     }
                 }
@@ -1131,6 +1140,14 @@ public struct RootAdaptiveView: View {
                     Label(L("record.live_transcript"), systemImage: "captions.bubble.fill")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
+                    if let note = recorder.liveContextRefinementNote {
+                        Label("\(L("context.refined_badge")) \(note)", systemImage: "sparkles")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    }
                     Spacer()
                     if !recorder.liveBookmarks.isEmpty {
                         Label("\(recorder.liveBookmarks.count)", systemImage: "bookmark.fill")
@@ -1336,6 +1353,7 @@ public struct RootAdaptiveView: View {
             localeIdentifier: effectiveSpeechLocale,
             autoDetectLanguage: speechChoice == .auto || candidates.count > 1,
             candidateLocales: candidates,
+            knownPeople: store.voicePeople,
             sourceKind: sourceKind,
             lockWithPasskey: lockWithPasskey,
             location: locationService.isGeotaggingEnabled ? locationService.latestLocation : nil

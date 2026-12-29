@@ -163,10 +163,155 @@ public final class RecordingStore: ObservableObject {
         persist()
     }
 
+    public static func avatarsDirectoryURL() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("ReVox/avatars", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    public static func avatarImageURL(fileName: String) -> URL {
+        avatarsDirectoryURL().appendingPathComponent(fileName)
+    }
+
+    /// Downscales picked photo to a crisp 256×256 square JPEG and stores it under `ReVox/avatars/`.
+    public func saveAvatarImageData(_ data: Data) -> String? {
+        guard let rawImage = UIImage(data: data) else { return nil }
+        let side = min(rawImage.size.width, rawImage.size.height)
+        let targetSize = CGSize(width: 256, height: 256)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let square = renderer.image { _ in
+            let scale = 256.0 / max(1.0, side)
+            let drawW = rawImage.size.width * scale
+            let drawH = rawImage.size.height * scale
+            let dx = (256.0 - drawW) / 2.0
+            let dy = (256.0 - drawH) / 2.0
+            rawImage.draw(in: CGRect(x: dx, y: dy, width: drawW, height: drawH))
+        }
+        guard let jpeg = square.jpegData(compressionQuality: 0.84) else { return nil }
+        let fileName = "avatar-\(UUID().uuidString).jpg"
+        let outURL = Self.avatarImageURL(fileName: fileName)
+        do {
+            try jpeg.write(to: outURL, options: [.atomic])
+            return fileName
+        } catch {
+            return nil
+        }
+    }
+
     public func renamePerson(personId: String, newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let idx = voicePeople.firstIndex(where: { $0.id == personId }) else { return }
         voicePeople[idx].name = trimmed
+        let reconciled = VoicePersonRegistry.reconcile(sessions: sessions, existingPeople: voicePeople)
+        sessions = reconciled.sessions
+        voicePeople = reconciled.people
+        persist()
+    }
+
+    /// Updates a cross-recording VoicePerson's display name, voice estimate, habitual languages, and avatar,
+    /// immediately syncing across every linked recording session and transcript segment.
+    public func updatePersonProfile(
+        personId: String,
+        name: String,
+        voiceEstimate: VoiceGenderEstimate? = nil,
+        avatarSymbol: String? = nil,
+        avatarImageFileName: String? = nil,
+        preferredLocales: [String]? = nil,
+        clearPhoto: Bool = false
+    ) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let idx = voicePeople.firstIndex(where: { $0.id == personId }) else { return }
+        if !trimmed.isEmpty {
+            voicePeople[idx].name = trimmed
+        }
+        if let voiceEstimate {
+            voicePeople[idx].voiceEstimate = voiceEstimate
+        }
+        voicePeople[idx].avatarSymbol = avatarSymbol
+        if let preferredLocales {
+            voicePeople[idx].preferredLocales = preferredLocales.isEmpty ? nil : preferredLocales
+        }
+        if clearPhoto {
+            if let old = voicePeople[idx].avatarImageFileName {
+                try? FileManager.default.removeItem(at: Self.avatarImageURL(fileName: old))
+            }
+            voicePeople[idx].avatarImageFileName = nil
+        } else if let avatarImageFileName {
+            voicePeople[idx].avatarImageFileName = avatarImageFileName
+        }
+
+        let updatedPerson = voicePeople[idx]
+        for sIdx in sessions.indices {
+            for pIdx in sessions[sIdx].speakers.indices where sessions[sIdx].speakers[pIdx].personId == personId {
+                sessions[sIdx].speakers[pIdx].displayName = updatedPerson.name
+                sessions[sIdx].speakers[pIdx].voiceEstimate = updatedPerson.voiceEstimate
+                sessions[sIdx].speakers[pIdx].avatarSymbol = updatedPerson.avatarSymbol
+                sessions[sIdx].speakers[pIdx].avatarImageFileName = updatedPerson.avatarImageFileName
+                sessions[sIdx].speakers[pIdx].preferredLocales = updatedPerson.habitualLocales.isEmpty ? nil : updatedPerson.habitualLocales
+            }
+            for tIdx in sessions[sIdx].transcript.indices where sessions[sIdx].transcript[tIdx].personId == personId {
+                sessions[sIdx].transcript[tIdx].speakerLabel = updatedPerson.name
+                sessions[sIdx].transcript[tIdx].voiceEstimate = updatedPerson.voiceEstimate
+            }
+        }
+        let reconciled = VoicePersonRegistry.reconcile(sessions: sessions, existingPeople: voicePeople)
+        sessions = reconciled.sessions
+        voicePeople = reconciled.people
+        persist()
+    }
+
+    /// Updates a speaker's name, voice estimate, habitual languages, and avatar inside a recording
+    /// AND propagates to its linked cross-recording person.
+    public func updateSpeakerProfile(
+        sessionId: String,
+        speakerId: String,
+        name: String,
+        voiceEstimate: VoiceGenderEstimate,
+        avatarSymbol: String?,
+        avatarImageFileName: String?,
+        preferredLocales: [String]? = nil,
+        clearPhoto: Bool = false
+    ) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let sIdx = sessions.firstIndex(where: { $0.id == sessionId }),
+              let pIdx = sessions[sIdx].speakers.firstIndex(where: { $0.id == speakerId }) else { return }
+
+        let finalName = trimmed.isEmpty ? sessions[sIdx].speakers[pIdx].displayName : trimmed
+        sessions[sIdx].speakers[pIdx].displayName = finalName
+        sessions[sIdx].speakers[pIdx].voiceEstimate = voiceEstimate
+        sessions[sIdx].speakers[pIdx].avatarSymbol = avatarSymbol
+        if let preferredLocales {
+            sessions[sIdx].speakers[pIdx].preferredLocales = preferredLocales.isEmpty ? nil : preferredLocales
+        }
+        if clearPhoto {
+            sessions[sIdx].speakers[pIdx].avatarImageFileName = nil
+        } else if let avatarImageFileName {
+            sessions[sIdx].speakers[pIdx].avatarImageFileName = avatarImageFileName
+        }
+
+        for tIdx in sessions[sIdx].transcript.indices where sessions[sIdx].transcript[tIdx].speakerId == speakerId {
+            sessions[sIdx].transcript[tIdx].speakerLabel = finalName
+            sessions[sIdx].transcript[tIdx].voiceEstimate = voiceEstimate
+        }
+
+        if let pid = sessions[sIdx].speakers[pIdx].personId,
+           voicePeople.contains(where: { $0.id == pid }) {
+            updatePersonProfile(
+                personId: pid,
+                name: finalName,
+                voiceEstimate: voiceEstimate,
+                avatarSymbol: avatarSymbol,
+                avatarImageFileName: sessions[sIdx].speakers[pIdx].avatarImageFileName,
+                preferredLocales: preferredLocales,
+                clearPhoto: clearPhoto
+            )
+            return
+        }
+
         let reconciled = VoicePersonRegistry.reconcile(sessions: sessions, existingPeople: voicePeople)
         sessions = reconciled.sessions
         voicePeople = reconciled.people
@@ -328,8 +473,7 @@ public final class RecordingStore: ObservableObject {
         persist()
     }
 
-    /// Reassigns a single transcript segment to an existing speaker, a cross-recording person, or a brand-new speaker,
-    /// recalculating per-speaker speaking durations/counts and reconciling cross-recording voice profiles.
+    /// Reassigns a single transcript segment to an existing speaker, cross-recording person, or new speaker.
     public func reassignSegmentSpeaker(
         sessionId: String,
         segmentId: String,
@@ -337,20 +481,57 @@ public final class RecordingStore: ObservableObject {
         displayName: String,
         personId: String? = nil,
         voiceEstimate: VoiceGenderEstimate = .neutral,
-        pitchHz: Double? = nil
+        pitchHz: Double? = nil,
+        avatarSymbol: String? = nil,
+        avatarImageFileName: String? = nil
     ) {
-        guard let sIdx = sessions.firstIndex(where: { $0.id == sessionId }),
-              let tIdx = sessions[sIdx].transcript.firstIndex(where: { $0.id == segmentId }) else { return }
+        reassignSegmentsSpeaker(
+            sessionId: sessionId,
+            segmentIds: [segmentId],
+            speakerId: speakerId,
+            displayName: displayName,
+            personId: personId,
+            voiceEstimate: voiceEstimate,
+            pitchHz: pitchHz,
+            avatarSymbol: avatarSymbol,
+            avatarImageFileName: avatarImageFileName
+        )
+    }
 
-        sessions[sIdx].transcript[tIdx].speakerId = speakerId
-        sessions[sIdx].transcript[tIdx].speakerLabel = displayName
-        sessions[sIdx].transcript[tIdx].personId = personId
-        sessions[sIdx].transcript[tIdx].voiceEstimate = voiceEstimate
-        if let pitchHz {
-            sessions[sIdx].transcript[tIdx].pitchHz = pitchHz
+    /// Batch-reassigns one or multiple transcript segments to an existing speaker, cross-recording person, or brand-new speaker,
+    /// recalculating per-speaker speaking durations/counts and reconciling cross-recording voice profiles atomically.
+    public func reassignSegmentsSpeaker(
+        sessionId: String,
+        segmentIds: Set<String>,
+        speakerId: String,
+        displayName: String,
+        personId: String? = nil,
+        voiceEstimate: VoiceGenderEstimate = .neutral,
+        pitchHz: Double? = nil,
+        avatarSymbol: String? = nil,
+        avatarImageFileName: String? = nil
+    ) {
+        guard !segmentIds.isEmpty,
+              let sIdx = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
+
+        var matchedAny = false
+        for tIdx in sessions[sIdx].transcript.indices where segmentIds.contains(sessions[sIdx].transcript[tIdx].id) {
+            matchedAny = true
+            sessions[sIdx].transcript[tIdx].speakerId = speakerId
+            sessions[sIdx].transcript[tIdx].speakerLabel = displayName
+            sessions[sIdx].transcript[tIdx].personId = personId
+            sessions[sIdx].transcript[tIdx].voiceEstimate = voiceEstimate
+            if let pitchHz {
+                sessions[sIdx].transcript[tIdx].pitchHz = pitchHz
+            }
         }
+        guard matchedAny else { return }
 
-        // Ensure speaker profile exists and recompute counts/durations accurately from segments
+        // Resolve inherited avatar from linked VoicePerson if not explicitly provided
+        let linkedPerson = personId.flatMap { pid in voicePeople.first(where: { $0.id == pid }) }
+        let resolvedSymbol = avatarSymbol ?? linkedPerson?.avatarSymbol
+        let resolvedImage = avatarImageFileName ?? linkedPerson?.avatarImageFileName
+
         if !sessions[sIdx].speakers.contains(where: { $0.id == speakerId }) {
             let defaultPitch: Double = pitchHz ?? (voiceEstimate == .male ? 125 : (voiceEstimate == .female ? 215 : 170))
             sessions[sIdx].speakers.append(SpeakerProfile(
@@ -360,11 +541,19 @@ public final class RecordingStore: ObservableObject {
                 voiceEstimate: voiceEstimate,
                 averagePitchHz: defaultPitch,
                 speakingSeconds: 0,
-                segmentCount: 0
+                segmentCount: 0,
+                avatarSymbol: resolvedSymbol,
+                avatarImageFileName: resolvedImage
             ))
         } else if let pIdx = sessions[sIdx].speakers.firstIndex(where: { $0.id == speakerId }) {
             sessions[sIdx].speakers[pIdx].displayName = displayName
             if let personId { sessions[sIdx].speakers[pIdx].personId = personId }
+            if let resolvedSymbol, sessions[sIdx].speakers[pIdx].avatarSymbol == nil {
+                sessions[sIdx].speakers[pIdx].avatarSymbol = resolvedSymbol
+            }
+            if let resolvedImage, sessions[sIdx].speakers[pIdx].avatarImageFileName == nil {
+                sessions[sIdx].speakers[pIdx].avatarImageFileName = resolvedImage
+            }
         }
 
         for pIdx in sessions[sIdx].speakers.indices {
@@ -373,7 +562,6 @@ public final class RecordingStore: ObservableObject {
             sessions[sIdx].speakers[pIdx].segmentCount = matching.count
             sessions[sIdx].speakers[pIdx].speakingSeconds = matching.reduce(0.0) { $0 + max(0.5, $1.endTime - $1.startTime) }
         }
-        // Keep speakers sorted alphabetically by ID
         sessions[sIdx].speakers.sort { $0.id < $1.id }
 
         let reconciled = VoicePersonRegistry.reconcile(sessions: sessions, existingPeople: voicePeople)

@@ -211,4 +211,123 @@ final class I18nAndSleepTests: XCTestCase {
         XCTAssertEqual(roundTrip.localeIdentifier, "ja-JP")
         XCTAssertEqual(roundTrip.speakerId, "B")
     }
+
+    func testSpeakerAvatarSyncAndTimelineZoomMath() throws {
+        // 1. Backward-compatible SpeakerProfile decoding without avatar fields
+        let legacySpeakerJSON = """
+        {"id":"A","displayName":"Speaker A","voiceEstimate":"male","averagePitchHz":124,"speakingSeconds":12,"segmentCount":3}
+        """.data(using: .utf8)!
+        let decodedSpk = try JSONDecoder().decode(SpeakerProfile.self, from: legacySpeakerJSON)
+        XCTAssertNil(decodedSpk.avatarSymbol)
+        XCTAssertNil(decodedSpk.avatarImageFileName)
+
+        // 2. Cross-recording VoicePersonRegistry propagates custom name & avatar to linked sessions
+        let spkA = SpeakerProfile(
+            id: "A",
+            personId: "person-1",
+            displayName: "Speaker A",
+            voiceEstimate: .female,
+            averagePitchHz: 218,
+            speakingSeconds: 18,
+            segmentCount: 4
+        )
+        let session = RecordingSession(
+            id: "s-avatar-test",
+            title: "Design Sync",
+            duration: 60,
+            speakers: [spkA],
+            activitySamples: [],
+            transcript: [TranscriptSegment(startTime: 1, endTime: 5, text: "Hello team", speakerId: "A", speakerLabel: "Speaker A")]
+        )
+        let customPerson = VoicePerson(
+            id: "person-1",
+            code: "P1",
+            name: "Claire",
+            voiceEstimate: .female,
+            meanPitchHz: 218,
+            avatarSymbol: "👩🏻",
+            avatarImageFileName: "avatar-claire.jpg"
+        )
+        let reconciled = VoicePersonRegistry.reconcile(sessions: [session], existingPeople: [customPerson])
+        XCTAssertEqual(reconciled.sessions[0].speakers[0].displayName, "Claire")
+        XCTAssertEqual(reconciled.sessions[0].speakers[0].avatarSymbol, "👩🏻")
+        XCTAssertEqual(reconciled.sessions[0].speakers[0].avatarImageFileName, "avatar-claire.jpg")
+        XCTAssertEqual(reconciled.sessions[0].transcript[0].speakerLabel, "Claire")
+
+        // 3. TimelineZoomMath clamping, anchor preservation & dynamic tick spacing
+        XCTAssertEqual(TimelineZoomMath.clampScale(0.2), 1.0)
+        XCTAssertEqual(TimelineZoomMath.clampScale(50.0), 12.0)
+
+        let duration = 120.0
+        let anchorTime = 60.0
+        let leading = TimelineZoomMath.anchoredLeadingFraction(
+            duration: duration,
+            newScale: 4.0,
+            anchorTime: anchorTime,
+            anchorViewportFraction: 0.5
+        )
+        let win = TimelineZoomMath.visibleWindow(duration: duration, scale: 4.0, leadingFraction: leading)
+        XCTAssertEqual(win.lowerBound, 45.0, accuracy: 0.01)
+        XCTAssertEqual(win.upperBound, 75.0, accuracy: 0.01)
+
+        let fullTicks = TimelineZoomMath.tickTimestamps(duration: duration, visibleStart: 0, visibleEnd: 120)
+        let zoomedTicks = TimelineZoomMath.tickTimestamps(duration: duration, visibleStart: 45, visibleEnd: 55)
+        XCTAssertGreaterThan(fullTicks.last! - fullTicks.first!, zoomedTicks.last! - zoomedTicks.first!)
+        XCTAssertTrue(zoomedTicks.allSatisfy { $0 >= 45 && $0 <= 55 })
+    }
+
+    func testSpeakerHabitualLanguageBlendingAndRetroactiveCorrectionCandidates() {
+        let ken = VoicePerson(
+            id: "person-ken",
+            code: "P1",
+            name: "Ken",
+            voiceEstimate: .male,
+            meanPitchHz: 126,
+            preferredLocales: ["ja-JP", "zh-TW"],
+            languageUsageCounts: ["ja-JP": 12, "zh-TW": 4]
+        )
+
+        // Live voiceprint matches Ken by pitch & register
+        let matched = VoicePersonRegistry.matchKnownPerson(pitchHz: 129, voiceEstimate: .male, in: [ken])
+        XCTAssertEqual(matched?.id, "person-ken")
+
+        // Case 1: Fresh conversation (no established context) -> Ken's habitual #1 (ja-JP) leads!
+        let coldRanked = SpeakerLanguageContextEngine.rankedLocales(
+            person: ken,
+            recentSegments: [],
+            fallbackPriorities: ["en-US", "zh-TW"]
+        )
+        XCTAssertEqual(coldRanked.first, "ja-JP")
+
+        // Case 2: Ongoing English meeting (3 confirmed en-US turns) -> live meeting context lifts en-US to #1,
+        // while keeping Ken's habitual ja-JP right behind at #2 for instant code-switching!
+        let englishMeeting: [TranscriptSegment] = [
+            TranscriptSegment(startTime: 0, endTime: 4, text: "Welcome everyone to the architecture review meeting today.", confidence: 0.94, speakerId: "B", speakerLabel: "Host", localeIdentifier: "en-US"),
+            TranscriptSegment(startTime: 4.5, endTime: 8.5, text: "Let's walk through the audio latency benchmarks first.", confidence: 0.95, speakerId: "B", speakerLabel: "Host", localeIdentifier: "en-US"),
+            TranscriptSegment(startTime: 9.0, endTime: 13.0, text: "We reduced the time to first word down to one second.", confidence: 0.93, speakerId: "B", speakerLabel: "Host", localeIdentifier: "en-US")
+        ]
+        let blendedRanked = SpeakerLanguageContextEngine.rankedLocales(
+            person: ken,
+            recentSegments: englishMeeting,
+            fallbackPriorities: ["zh-TW", "en-US"]
+        )
+        XCTAssertEqual(blendedRanked[0], "en-US")
+        XCTAssertEqual(blendedRanked[1], "ja-JP")
+
+        // Case 3: Earlier segment #0 was mis-transcribed in zh-TW (garbled English) before context settled on en-US
+        let mixedHistory: [TranscriptSegment] = [
+            TranscriptSegment(startTime: 0.5, endTime: 4.5, text: "Hi everyone good morning welcome togleio alveolar developers", confidence: 0.54, speakerId: "A", speakerLabel: "Speaker A", localeIdentifier: "zh-TW"),
+            TranscriptSegment(startTime: 5.0, endTime: 9.5, text: "It is great to have all of you with us here today at Shoreline.", confidence: 0.94, speakerId: "A", speakerLabel: "Speaker A", localeIdentifier: "en-US"),
+            TranscriptSegment(startTime: 10.0, endTime: 14.5, text: "We have a few thousand developers joining the keynote stream.", confidence: 0.95, speakerId: "A", speakerLabel: "Speaker A", localeIdentifier: "en-US")
+        ]
+        let candidates = SpeakerLanguageContextEngine.retroactiveCorrectionCandidates(
+            segments: mixedHistory,
+            sessionLocale: "en-US",
+            speakerHabitualLocales: [:],
+            fallbackPriorities: ["zh-TW", "en-US"]
+        )
+        XCTAssertEqual(candidates.count, 1)
+        XCTAssertEqual(candidates[0].segment.id, mixedHistory[0].id)
+        XCTAssertEqual(candidates[0].candidateLocales.first, "en-US")
+    }
 }
