@@ -24,7 +24,7 @@ public struct SessionDetailView: View {
         ReVoxL10n.text(key, language: uiLanguage)
     }
     @State private var filter: TimelineActivityFilter = .all
-    @State private var selectedSpeakerId: String? = nil
+    @State private var selectedSpeakerIds: Set<String> = []
     @State private var showExportSheet: Bool = false
     @State private var showEditPlaceAlert: Bool = false
     @State private var showDeleteConfirm: Bool = false
@@ -71,7 +71,9 @@ public struct SessionDetailView: View {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return session.transcript.filter { seg in
             if let f = filter.activityKind, seg.kind != f { return false }
-            if let spk = selectedSpeakerId, seg.speakerId != spk { return false }
+            if !selectedSpeakerIds.isEmpty {
+                guard let spk = seg.speakerId, selectedSpeakerIds.contains(spk) else { return false }
+            }
             if q.isEmpty { return true }
             return seg.text.lowercased().contains(q) || seg.speakerLabel.lowercased().contains(q)
         }
@@ -79,7 +81,9 @@ public struct SessionDetailView: View {
 
     private var visibleSpikes: [ActivitySpike] {
         session.activitySpikes.filter { spike in
-            if let spk = selectedSpeakerId, spike.speakerId != spk { return false }
+            if !selectedSpeakerIds.isEmpty {
+                guard let spk = spike.speakerId, selectedSpeakerIds.contains(spk) else { return false }
+            }
             return true
         }
     }
@@ -210,6 +214,14 @@ public struct SessionDetailView: View {
                                 Label(L("context.auto_refine"), systemImage: "sparkles")
                             }
                             .disabled(isRetranscribing || store.refiningSessionIds.contains(session.id))
+                        }
+                        let restorableIds = Set(session.transcript.filter(\.canRestoreOriginalSpeaker).map(\.id))
+                        if !restorableIds.isEmpty {
+                            Button {
+                                store.restoreSegmentsOriginalSpeaker(sessionId: session.id, segmentIds: restorableIds)
+                            } label: {
+                                Label("\(L("segment.restore_speaker")) (\(restorableIds.count))", systemImage: "arrow.uturn.backward")
+                            }
                         }
                         Button {
                             clearAndRescanSession()
@@ -1120,30 +1132,34 @@ public struct SessionDetailView: View {
             Divider()
 
             VStack(spacing: 8) {
-                // Horizontal Speaker Filter Chips directly in the Sticky Filter Toolbar (Tap to filter; Long-press or tap pencil to edit avatar & name!)
+                // Horizontal Multi-Select Speaker Filter Chips directly in the Sticky Filter Toolbar
                 if !session.speakers.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 7) {
                             Button {
-                                selectedSpeakerId = nil
+                                selectedSpeakerIds.removeAll()
                             } label: {
                                 Text("\(L("speaker.filter_all")) (\(session.transcript.count))")
                                     .font(.caption.weight(.semibold))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
                                     .background(
-                                        selectedSpeakerId == nil ? Color.accentColor : Color(.secondarySystemFill),
+                                        selectedSpeakerIds.isEmpty ? Color.accentColor : Color(.secondarySystemFill),
                                         in: Capsule()
                                     )
-                                    .foregroundStyle(selectedSpeakerId == nil ? .white : .primary)
+                                    .foregroundStyle(selectedSpeakerIds.isEmpty ? .white : .primary)
                             }
                             .buttonStyle(.plain)
 
                             ForEach(session.speakers) { spk in
-                                let isChosen = selectedSpeakerId == spk.id
+                                let isChosen = selectedSpeakerIds.contains(spk.id)
                                 HStack(spacing: 5) {
                                     Button {
-                                        selectedSpeakerId = isChosen ? nil : spk.id
+                                        if isChosen {
+                                            selectedSpeakerIds.remove(spk.id)
+                                        } else {
+                                            selectedSpeakerIds.insert(spk.id)
+                                        }
                                     } label: {
                                         HStack(spacing: 5) {
                                             SpeakerAvatarView(speaker: spk, size: 18)
@@ -1186,9 +1202,16 @@ public struct SessionDetailView: View {
                                         Label(L("speaker.edit_profile"), systemImage: "person.crop.circle.badge.checkmark")
                                     }
                                     Button {
-                                        selectedSpeakerId = isChosen ? nil : spk.id
+                                        if isChosen {
+                                            selectedSpeakerIds.remove(spk.id)
+                                        } else {
+                                            selectedSpeakerIds.insert(spk.id)
+                                        }
                                     } label: {
-                                        Label(isChosen ? L("speaker.filter_all") : "\(L("filter.people")): \(spk.displayName)", systemImage: "line.3.horizontal.decrease.circle")
+                                        Label(
+                                            isChosen ? L("multiselect.clear") : "\(L("filter.people")): \(spk.displayName)",
+                                            systemImage: isChosen ? "minus.circle" : "line.3.horizontal.decrease.circle"
+                                        )
                                     }
                                 }
                             }
@@ -1206,7 +1229,7 @@ public struct SessionDetailView: View {
                             .font(.subheadline)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        if !searchQuery.isEmpty || selectedSpeakerId != nil {
+                        if !searchQuery.isEmpty || !selectedSpeakerIds.isEmpty {
                             Text("\(filteredSegments.count)/\(session.transcript.count)")
                                 .font(.caption2.monospacedDigit().weight(.semibold))
                                 .foregroundStyle(.secondary)
@@ -1375,6 +1398,21 @@ public struct SessionDetailView: View {
                             )
                         } label: {
                             Label("Speaker \(nextLetter) (\(ReVoxL10n.voiceLabel(est, language: uiLanguage)))", systemImage: "person.badge.plus")
+                        }
+                    }
+                }
+
+                let restorableSelected = Set(
+                    session.transcript
+                        .filter { selectedSegmentIds.contains($0.id) && $0.canRestoreOriginalSpeaker }
+                        .map(\.id)
+                )
+                if !restorableSelected.isEmpty {
+                    Section {
+                        Button {
+                            store.restoreSegmentsOriginalSpeaker(sessionId: session.id, segmentIds: restorableSelected)
+                        } label: {
+                            Label("\(L("segment.restore_speaker")) (\(restorableSelected.count))", systemImage: "arrow.uturn.backward")
                         }
                     }
                 }
@@ -1950,6 +1988,17 @@ public struct SessionDetailView: View {
                 }
             }
 
+            if segment.canRestoreOriginalSpeaker {
+                Section {
+                    Button {
+                        store.restoreSegmentsOriginalSpeaker(sessionId: session.id, segmentIds: [segment.id])
+                    } label: {
+                        let origText = segment.originalSpeakerLabel ?? segment.originalSpeakerId ?? ""
+                        Label("\(L("segment.restore_speaker")) (\(origText))", systemImage: "arrow.uturn.backward")
+                    }
+                }
+            }
+
             if let currentSpeaker = speakerProfile(for: segment) {
                 Section {
                     Button {
@@ -2136,6 +2185,14 @@ public struct SessionDetailView: View {
                 languagePickerSegment = segment
             } label: {
                 Label(L("segment.change_lang"), systemImage: "globe")
+            }
+            if segment.canRestoreOriginalSpeaker {
+                Button {
+                    store.restoreSegmentsOriginalSpeaker(sessionId: session.id, segmentIds: [segment.id])
+                } label: {
+                    let origText = segment.originalSpeakerLabel ?? segment.originalSpeakerId ?? ""
+                    Label("\(L("segment.restore_speaker")) (\(origText))", systemImage: "arrow.uturn.backward")
+                }
             }
             if let currentSpeaker = speakerProfile(for: segment) {
                 Button {

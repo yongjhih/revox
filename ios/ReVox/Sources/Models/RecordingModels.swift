@@ -235,6 +235,16 @@ public struct TranscriptSegment: Codable, Identifiable, Hashable, Sendable {
     public var kind: ActivityKind
     public var isBookmarked: Bool
     public var localeIdentifier: String?
+    /// Snapshot of the original auto-detected speaker before manual reassignment so the user can restore it anytime.
+    public var originalSpeakerId: String?
+    public var originalSpeakerLabel: String?
+    public var originalPersonId: String?
+    public var originalVoiceEstimate: VoiceGenderEstimate?
+
+    public var canRestoreOriginalSpeaker: Bool {
+        guard let origId = originalSpeakerId else { return false }
+        return origId != speakerId || (originalSpeakerLabel != nil && originalSpeakerLabel != speakerLabel)
+    }
 
     public init(
         id: String = UUID().uuidString,
@@ -249,7 +259,11 @@ public struct TranscriptSegment: Codable, Identifiable, Hashable, Sendable {
         pitchHz: Double? = nil,
         kind: ActivityKind = .speech,
         isBookmarked: Bool = false,
-        localeIdentifier: String? = nil
+        localeIdentifier: String? = nil,
+        originalSpeakerId: String? = nil,
+        originalSpeakerLabel: String? = nil,
+        originalPersonId: String? = nil,
+        originalVoiceEstimate: VoiceGenderEstimate? = nil
     ) {
         self.id = id
         self.startTime = startTime
@@ -264,6 +278,10 @@ public struct TranscriptSegment: Codable, Identifiable, Hashable, Sendable {
         self.kind = kind
         self.isBookmarked = isBookmarked
         self.localeIdentifier = localeIdentifier
+        self.originalSpeakerId = originalSpeakerId
+        self.originalSpeakerLabel = originalSpeakerLabel
+        self.originalPersonId = originalPersonId
+        self.originalVoiceEstimate = originalVoiceEstimate
     }
 }
 

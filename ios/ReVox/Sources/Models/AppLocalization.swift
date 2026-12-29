@@ -467,6 +467,7 @@ public enum ReVoxL10n {
             "speaker.habitual_hint": "Used to prioritize ASR when this person speaks, blended with the live conversation's main language.",
             "context.auto_refine": "Context & Speaker Refine",
             "context.refined_badge": "Context refined",
+            "segment.restore_speaker": "Restore Original Speaker",
             "filter.people": "Filter by Person",
             "filter.places": "Filter by Place",
             "filter.all": "All"
@@ -704,6 +705,7 @@ public enum ReVoxL10n {
             "speaker.habitual_hint": "當此人物發言時會優先辨識這些語言，同時結合當場對談的主要語言動態修正。",
             "context.auto_refine": "依人物習慣與上下文修正",
             "context.refined_badge": "已依上下文修正",
+            "segment.restore_speaker": "還原原始講者",
             "filter.people": "依人物篩選",
             "filter.places": "依地點篩選",
             "filter.all": "全部"
@@ -941,6 +943,7 @@ public enum ReVoxL10n {
             "speaker.habitual_hint": "当此人物发言时会优先识别这些语言，同时结合当场对谈的主要语言动态修正。",
             "context.auto_refine": "按人物习惯与上下文修正",
             "context.refined_badge": "已按上下文修正",
+            "segment.restore_speaker": "还原原始说话人",
             "filter.people": "按人物筛选",
             "filter.places": "按地点筛选",
             "filter.all": "全部"
@@ -1178,6 +1181,7 @@ public enum ReVoxL10n {
             "speaker.habitual_hint": "この話者が話す際に優先認識し、その場の会話の主要言語も考慮して動的に補正します。",
             "context.auto_refine": "話者習慣と文脈で補正",
             "context.refined_badge": "文脈で補正済み",
+            "segment.restore_speaker": "元の話者に戻す",
             "filter.people": "人物で絞り込む",
             "filter.places": "場所で絞り込む",
             "filter.all": "すべて"
@@ -1415,6 +1419,7 @@ public enum ReVoxL10n {
             "speaker.habitual_hint": "이 화자가 말할 때 우선 인식하며, 현재 대화의 주 언어도 함께 반영해 실시간 보정합니다.",
             "context.auto_refine": "화자 습관 및 문맥 보정",
             "context.refined_badge": "문맥 보정됨",
+            "segment.restore_speaker": "원래 화자로 복원",
             "filter.people": "인물별 필터",
             "filter.places": "장소별 필터",
             "filter.all": "전체"

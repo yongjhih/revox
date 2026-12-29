@@ -524,6 +524,20 @@ public final class RecordingStore: ObservableObject {
         var matchedAny = false
         for tIdx in sessions[sIdx].transcript.indices where segmentIds.contains(sessions[sIdx].transcript[tIdx].id) {
             matchedAny = true
+            // Preserve the original auto-detected speaker before the first manual override so it can be restored anytime
+            if sessions[sIdx].transcript[tIdx].originalSpeakerId == nil,
+               let prevId = sessions[sIdx].transcript[tIdx].speakerId,
+               prevId != speakerId {
+                sessions[sIdx].transcript[tIdx].originalSpeakerId = prevId
+                sessions[sIdx].transcript[tIdx].originalSpeakerLabel = sessions[sIdx].transcript[tIdx].speakerLabel
+                sessions[sIdx].transcript[tIdx].originalPersonId = sessions[sIdx].transcript[tIdx].personId
+                sessions[sIdx].transcript[tIdx].originalVoiceEstimate = sessions[sIdx].transcript[tIdx].voiceEstimate
+            } else if sessions[sIdx].transcript[tIdx].originalSpeakerId == speakerId {
+                sessions[sIdx].transcript[tIdx].originalSpeakerId = nil
+                sessions[sIdx].transcript[tIdx].originalSpeakerLabel = nil
+                sessions[sIdx].transcript[tIdx].originalPersonId = nil
+                sessions[sIdx].transcript[tIdx].originalVoiceEstimate = nil
+            }
             sessions[sIdx].transcript[tIdx].speakerId = speakerId
             sessions[sIdx].transcript[tIdx].speakerLabel = displayName
             sessions[sIdx].transcript[tIdx].personId = personId
@@ -563,6 +577,48 @@ public final class RecordingStore: ObservableObject {
             }
         }
 
+        recomputeSpeakersAndReconcile(sessionIndex: sIdx)
+    }
+
+    /// Restores one or multiple transcript segments back to their original auto-detected speaker.
+    public func restoreSegmentsOriginalSpeaker(sessionId: String, segmentIds: Set<String>) {
+        guard !segmentIds.isEmpty,
+              let sIdx = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
+        var restoredAny = false
+        for tIdx in sessions[sIdx].transcript.indices where segmentIds.contains(sessions[sIdx].transcript[tIdx].id) {
+            guard let origId = sessions[sIdx].transcript[tIdx].originalSpeakerId else { continue }
+            restoredAny = true
+            let origLabel = sessions[sIdx].transcript[tIdx].originalSpeakerLabel ?? "Speaker \(origId)"
+            let origPersonId = sessions[sIdx].transcript[tIdx].originalPersonId
+            let origVoice = sessions[sIdx].transcript[tIdx].originalVoiceEstimate ?? .neutral
+
+            sessions[sIdx].transcript[tIdx].speakerId = origId
+            sessions[sIdx].transcript[tIdx].speakerLabel = origLabel
+            sessions[sIdx].transcript[tIdx].personId = origPersonId
+            sessions[sIdx].transcript[tIdx].voiceEstimate = origVoice
+            sessions[sIdx].transcript[tIdx].originalSpeakerId = nil
+            sessions[sIdx].transcript[tIdx].originalSpeakerLabel = nil
+            sessions[sIdx].transcript[tIdx].originalPersonId = nil
+            sessions[sIdx].transcript[tIdx].originalVoiceEstimate = nil
+
+            if !sessions[sIdx].speakers.contains(where: { $0.id == origId }) {
+                let defaultPitch: Double = origVoice == .male ? 125 : (origVoice == .female ? 215 : 170)
+                sessions[sIdx].speakers.append(SpeakerProfile(
+                    id: origId,
+                    personId: origPersonId,
+                    displayName: origLabel,
+                    voiceEstimate: origVoice,
+                    averagePitchHz: defaultPitch,
+                    speakingSeconds: 0,
+                    segmentCount: 0
+                ))
+            }
+        }
+        guard restoredAny else { return }
+        recomputeSpeakersAndReconcile(sessionIndex: sIdx)
+    }
+
+    private func recomputeSpeakersAndReconcile(sessionIndex sIdx: Int) {
         for pIdx in sessions[sIdx].speakers.indices {
             let sid = sessions[sIdx].speakers[pIdx].id
             let matching = sessions[sIdx].transcript.filter { $0.speakerId == sid }

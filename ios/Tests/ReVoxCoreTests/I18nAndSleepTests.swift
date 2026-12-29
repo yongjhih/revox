@@ -345,5 +345,14 @@ final class I18nAndSleepTests: XCTestCase {
         XCTAssertTrue(enLabel.contains("5"))
         XCTAssertTrue(zhLabel.contains("·"))
         XCTAssertTrue(zhLabel.contains("5"))
+
+        // Verify original speaker restore metadata on TranscriptSegment
+        var seg = TranscriptSegment(startTime: 0, endTime: 3, text: "Test", speakerId: "A", speakerLabel: "Speaker A")
+        XCTAssertFalse(seg.canRestoreOriginalSpeaker)
+        seg.originalSpeakerId = "A"
+        seg.originalSpeakerLabel = "Speaker A"
+        seg.speakerId = "B"
+        seg.speakerLabel = "Speaker B"
+        XCTAssertTrue(seg.canRestoreOriginalSpeaker)
     }
 }
