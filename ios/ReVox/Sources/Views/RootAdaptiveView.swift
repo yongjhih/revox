@@ -580,11 +580,13 @@ public struct RootAdaptiveView: View {
                         .font(.subheadline.weight(.semibold))
                 }
                 Spacer()
-                Text(effectiveSpeechLocale)
-                    .font(.caption.monospacedDigit())
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color(.secondarySystemFill), in: Capsule())
+                HStack(spacing: 6) {
+                    Text(speechChoice == .auto ? "Auto · \(recorder.transcriber.localeIdentifier)" : recorder.transcriber.localeIdentifier)
+                        .font(.caption.monospacedDigit())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color(.secondarySystemFill), in: Capsule())
+                }
             }
             .padding(.horizontal, 20)
             .padding(.top, 14)
@@ -830,9 +832,12 @@ public struct RootAdaptiveView: View {
         sourceKind: RecordingSourceKind = .microphone,
         lockWithPasskey: Bool = false
     ) async {
+        let candidates = SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
         await recorder.startRecording(
             title: title,
             localeIdentifier: effectiveSpeechLocale,
+            autoDetectLanguage: speechChoice == .auto,
+            candidateLocales: candidates,
             sourceKind: sourceKind,
             lockWithPasskey: lockWithPasskey,
             location: locationService.isGeotaggingEnabled ? locationService.latestLocation : nil
@@ -848,12 +853,49 @@ public struct RootAdaptiveView: View {
     private func stopAndSaveActiveRecording() {
         if let saved = recorder.stopRecording() {
             store.add(saved)
+            schedulePostRecordingRefinement(for: saved)
         }
         isLiveStudioSheetPresented = false
         isStealthPresented = false
         pipController.stopPiP()
         bgNotifications.clearActiveRecordingNotification()
         bgNotifications.clearNowPlaying()
+    }
+
+    /// Runs an automatic high-accuracy background full-file transcription pass (iOS 26+ SpeechAnalyzer
+    /// + true auto-language detection) immediately after recording stops so live partial noise or
+    /// mismatched UI/audio languages (e.g. English Keynote on a zh-TW iPhone) are refined cleanly.
+    private func schedulePostRecordingRefinement(for session: RecordingSession) {
+        guard let fileName = session.audioFileName else { return }
+        let fileURL = recorder.audioDirectoryURL().appendingPathComponent(fileName)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+
+        let shouldAutoDetect = (speechChoice == .auto)
+        let preferredLocales = shouldAutoDetect
+            ? SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
+            : [effectiveSpeechLocale]
+
+        store.refiningSessionIds.insert(session.id)
+        Task {
+            defer {
+                store.refiningSessionIds.remove(session.id)
+            }
+            let result = await SpeechTranscriber.transcribeFileAutoDetect(
+                url: fileURL,
+                preferredLocales: preferredLocales,
+                autoDetect: shouldAutoDetect,
+                activitySamples: session.activitySamples,
+                speakers: session.speakers
+            )
+            if !result.segments.isEmpty {
+                store.replaceTranscript(
+                    sessionId: session.id,
+                    segments: result.segments,
+                    localeIdentifier: result.detectedLocale
+                )
+                server.broadcastSnapshot()
+            }
+        }
     }
 
     private func wireBridge() {
@@ -1030,7 +1072,10 @@ public struct RootAdaptiveView: View {
 
         server.onStopRecording = {
             let saved = recorder.stopRecording()
-            if let saved { store.add(saved) }
+            if let saved {
+                store.add(saved)
+                schedulePostRecordingRefinement(for: saved)
+            }
             isLiveStudioSheetPresented = false
             isStealthPresented = false
             pipController.stopPiP()

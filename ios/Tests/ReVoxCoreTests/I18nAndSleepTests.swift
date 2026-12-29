@@ -90,4 +90,44 @@ final class I18nAndSleepTests: XCTestCase {
         XCTAssertEqual(report.pauseCount, 1)
         XCTAssertTrue(report.breathingPauses[0].followedByRecoveryGasp)
     }
+
+    func testSpeechTranscriptScorerDistinguishesEnglishKeynoteVsChineseGibberish() {
+        let englishGood = "Hi, everyone. Good morning, welcome to Google IO. It's great to have all of you with us. We have a few thousand developers with us here today at Shoreline."
+        let zhOnEnglishGibberish = "Hi everyone. good morning welcome togleio. It's great to have alvew wth us.eave avew0 develprs with u her today a surine Miliomoreroingeroulyondehe worldhanks"
+
+        let enScore = SpeechTranscriptScorer.scoreQuality(text: englishGood, avgConfidence: 0.929, localeIdentifier: "en-US")
+        let zhWrongScore = SpeechTranscriptScorer.scoreQuality(text: zhOnEnglishGibberish, avgConfidence: 0.628, localeIdentifier: "zh-TW")
+
+        XCTAssertGreaterThan(enScore, 0.85)
+        XCTAssertLessThan(zhWrongScore, 0.45)
+        XCTAssertTrue(SpeechTranscriptScorer.shouldLiveHotSwap(text: zhOnEnglishGibberish, avgConfidence: 0.628, currentLocale: "zh-TW"))
+        XCTAssertFalse(SpeechTranscriptScorer.shouldLiveHotSwap(text: englishGood, avgConfidence: 0.929, currentLocale: "en-US"))
+        XCTAssertEqual(SpeechTranscriptScorer.alternateLiveLocale(from: "zh-TW", preferredLocales: ["zh-TW", "en-US"]), "en-US")
+
+        let zhGood = "大家好，歡迎來到今天的新產品發表會。我們即將展示全新一代的人工智慧語音助理。"
+        let enOnZhLoop = ", Huang yin, lai, dao, jing, jing, jing, jing, jing, jing, jing, jing, jing, jing"
+        let zhScore = SpeechTranscriptScorer.scoreQuality(text: zhGood, avgConfidence: 0.98, localeIdentifier: "zh-TW")
+        let enWrongScore = SpeechTranscriptScorer.scoreQuality(text: enOnZhLoop, avgConfidence: 0.074, localeIdentifier: "en-US")
+
+        XCTAssertGreaterThan(zhScore, 0.90)
+        XCTAssertLessThan(enWrongScore, 0.35)
+        XCTAssertFalse(SpeechTranscriptScorer.shouldLiveHotSwap(text: zhGood, avgConfidence: 0.98, currentLocale: "zh-TW"))
+        XCTAssertTrue(SpeechTranscriptScorer.shouldLiveHotSwap(text: enOnZhLoop, avgConfidence: 0.074, currentLocale: "en-US"))
+    }
+
+    func testSpeechTranscriptNormalizationAndAccuracyMetrics() {
+        let rawCJK = "大家好 ，歡迎來到今天的新產品發表會 。 我們支援語音辨識 ！"
+        XCTAssertEqual(
+            SpeechTranscriptScorer.normalizeText(rawCJK, localeIdentifier: "zh-TW"),
+            "大家好，歡迎來到今天的新產品發表會。 我們支援語音辨識！"
+        )
+
+        let ref = "Hi, everyone. Good morning. Welcome to Google I/O. It's great to have all of you with us."
+        let hyp = "Hi, everyone. Good morning, welcome to Google IO. It's great to have all of you with us."
+        XCTAssertEqual(SpeechTranscriptScorer.wordErrorRate(reference: ref, hypothesis: hyp), 0.0, accuracy: 0.001)
+
+        let refZh = "大家好，歡迎來到今天的新產品發表會。"
+        let hypZh = "大家好，歡迎來到今天的新產品發錶會。"
+        XCTAssertLessThan(SpeechTranscriptScorer.charErrorRate(reference: refZh, hypothesis: hypZh), 0.10)
+    }
 }

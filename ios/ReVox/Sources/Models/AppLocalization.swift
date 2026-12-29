@@ -388,3 +388,178 @@ public enum ReVoxL10n {
         ]
     ]
 }
+
+// MARK: - Speech Transcript Quality Scoring, Normalization & Accuracy Metrics
+
+/// Pure, deterministic speech transcript quality scorer and language-detection helper.
+/// Used both for automatic language detection (`Auto` mode) and unit-tested WER/CER benchmarks.
+public enum SpeechTranscriptScorer {
+    /// Cleans extraneous spaces before CJK punctuation emitted by neural ASR models and trims whitespace.
+    public static func normalizeText(_ text: String, localeIdentifier: String) -> String {
+        var out = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !out.isEmpty else { return "" }
+
+        while out.contains("  ") {
+            out = out.replacingOccurrences(of: "  ", with: " ")
+        }
+
+        let lower = localeIdentifier.lowercased()
+        if lower.hasPrefix("zh") || lower.hasPrefix("ja") {
+            for punct in ["，", "。", "？", "！", "：", "；", "、", "」", "』", "）"] {
+                out = out.replacingOccurrences(of: " \(punct)", with: punct)
+            }
+            for openPunct in ["「", "『", "（"] {
+                out = out.replacingOccurrences(of: "\(openPunct) ", with: openPunct)
+            }
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Scores how well `text` + `avgConfidence` matches `localeIdentifier` on a 0...1 scale.
+    /// Strongly penalizes cross-language gibberish:
+    /// - CJK recognizer hearing English produces low confidence + glued Latin tokens ("Miliomoreroingeroulyondehe")
+    /// - English recognizer hearing Chinese produces near-zero confidence + repetition loops ("jing, jing, jing")
+    public static func scoreQuality(text: String, avgConfidence: Double, localeIdentifier: String) -> Double {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return 0.0 }
+
+        let lowerLocale = localeIdentifier.lowercased()
+        let isZH = lowerLocale.hasPrefix("zh")
+        let isJA = lowerLocale.hasPrefix("ja")
+        let isKO = lowerLocale.hasPrefix("ko")
+        let isEN = lowerLocale.hasPrefix("en")
+
+        var latinLetters = 0
+        var cjkIdeographs = 0
+        var kanaChars = 0
+        var hangulChars = 0
+        var totalLetters = 0
+
+        for scalar in trimmed.unicodeScalars {
+            let v = scalar.value
+            if (0x0041...0x005A).contains(v) || (0x0061...0x007A).contains(v) {
+                latinLetters += 1
+                totalLetters += 1
+            } else if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v) {
+                cjkIdeographs += 1
+                totalLetters += 1
+            } else if (0x3040...0x30FF).contains(v) {
+                kanaChars += 1
+                totalLetters += 1
+            } else if (0xAC00...0xD7AF).contains(v) || (0x1100...0x11FF).contains(v) {
+                hangulChars += 1
+                totalLetters += 1
+            }
+        }
+
+        guard totalLetters > 0 else { return 0.0 }
+
+        let scriptMatch: Double
+        if isEN {
+            scriptMatch = Double(latinLetters) / Double(totalLetters)
+        } else if isZH {
+            scriptMatch = Double(cjkIdeographs) / Double(totalLetters)
+        } else if isJA {
+            scriptMatch = Double(cjkIdeographs + kanaChars) / Double(totalLetters)
+        } else if isKO {
+            scriptMatch = Double(hangulChars) / Double(totalLetters)
+        } else {
+            scriptMatch = 0.8
+        }
+
+        // Glued Latin gibberish penalty (e.g., zh-TW model outputting unspaced garbled English)
+        let tokens = trimmed.split { !$0.isLetter && $0 != "'" }.map { String($0).lowercased() }
+        let latinTokens = tokens.filter { tok in
+            !tok.isEmpty && tok.unicodeScalars.allSatisfy {
+                ($0.value >= 0x41 && $0.value <= 0x5A) || ($0.value >= 0x61 && $0.value <= 0x7A) || $0.value == 0x27
+            }
+        }
+        let gluedTokenCount = latinTokens.filter { $0.count >= 16 }.count
+        let gluedPenalty = min(0.38, Double(gluedTokenCount) * 0.13)
+
+        // Repetition-loop hallucination penalty (e.g., en-US model hearing Chinese -> "jing, jing, jing, jing")
+        var consecutiveRepeats = 0
+        if tokens.count >= 4 {
+            for i in 1..<tokens.count where tokens[i] == tokens[i - 1] && tokens[i].count >= 2 {
+                consecutiveRepeats += 1
+            }
+        }
+        let repeatRatio = tokens.isEmpty ? 0.0 : Double(consecutiveRepeats) / Double(tokens.count)
+        let repeatPenalty = repeatRatio >= 0.25 ? min(0.35, repeatRatio * 0.6) : 0.0
+
+        // Completeness factor so a 1-word fluke cannot outscore a full sentence
+        let lengthFactor = min(1.0, Double(totalLetters) / 20.0)
+        let conf = avgConfidence > 0 ? min(1.0, avgConfidence) : 0.62
+
+        let raw = (conf * 0.50) + (scriptMatch * 0.30) + (lengthFactor * 0.20) - gluedPenalty - repeatPenalty
+        return max(0.0, min(1.0, raw))
+    }
+
+    /// Returns `true` when live auto-detect streaming output clearly indicates a language mismatch.
+    public static func shouldLiveHotSwap(text: String, avgConfidence: Double, currentLocale: String) -> Bool {
+        let letterCount = text.unicodeScalars.filter { CharacterSet.letters.contains($0) }.count
+        guard letterCount >= 24 else { return false }
+        return scoreQuality(text: text, avgConfidence: avgConfidence, localeIdentifier: currentLocale) < 0.60
+    }
+
+    /// Picks the best alternate live locale to try when `Auto` mode detects a mismatch.
+    public static func alternateLiveLocale(from currentLocale: String, preferredLocales: [String]) -> String? {
+        if !currentLocale.lowercased().hasPrefix("en") {
+            return "en-US"
+        }
+        return preferredLocales.first(where: { !$0.lowercased().hasPrefix("en") })
+    }
+
+    /// Standard Word Error Rate (WER) against ground-truth CC subtitles (English / space-delimited languages).
+    public static func wordErrorRate(reference: String, hypothesis: String) -> Double {
+        let r = normalizeEnglishWords(reference)
+        let h = normalizeEnglishWords(hypothesis)
+        guard !r.isEmpty else { return h.isEmpty ? 0.0 : 1.0 }
+        return Double(levenshtein(r, h)) / Double(r.count)
+    }
+
+    /// Standard Character Error Rate (CER) against ground-truth CC subtitles (CJK languages).
+    public static func charErrorRate(reference: String, hypothesis: String) -> Double {
+        let r = normalizeCJKChars(reference)
+        let h = normalizeCJKChars(hypothesis)
+        guard !r.isEmpty else { return h.isEmpty ? 0.0 : 1.0 }
+        return Double(levenshtein(r, h)) / Double(r.count)
+    }
+
+    private static func normalizeEnglishWords(_ text: String) -> [String] {
+        let lowered = text.lowercased()
+            .replacingOccurrences(of: "’", with: "'")
+            .replacingOccurrences(of: "i/o", with: "io")
+        let chars: [Character] = lowered.unicodeScalars.map { scalar in
+            if CharacterSet.alphanumerics.contains(scalar) || scalar == "'" {
+                return Character(scalar)
+            }
+            return " "
+        }
+        return String(chars).split(separator: " ").map(String.init)
+    }
+
+    private static func normalizeCJKChars(_ text: String) -> [String] {
+        text.unicodeScalars
+            .filter { CharacterSet.alphanumerics.contains($0) }
+            .map { String($0).lowercased() }
+    }
+
+    private static func levenshtein(_ a: [String], _ b: [String]) -> Int {
+        let m = a.count
+        let n = b.count
+        if m == 0 { return n }
+        if n == 0 { return m }
+        var prev = Array(0...n)
+        var cur = Array(repeating: 0, count: n + 1)
+        for i in 1...m {
+            cur[0] = i
+            for j in 1...n {
+                let cost = a[i - 1] == b[j - 1] ? 0 : 1
+                cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            }
+            swap(&prev, &cur)
+        }
+        return prev[n]
+    }
+}

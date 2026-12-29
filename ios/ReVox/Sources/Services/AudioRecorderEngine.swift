@@ -247,6 +247,8 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     public func startRecording(
         title: String? = nil,
         localeIdentifier: String = "zh-TW",
+        autoDetectLanguage: Bool = false,
+        candidateLocales: [String] = [],
         sourceKind: RecordingSourceKind = .microphone,
         lockWithPasskey: Bool = false,
         location: RecordingLocation? = nil
@@ -257,7 +259,11 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
 
         let granted = await requestMicPermission()
         _ = await transcriber.requestAuthorization()
-        transcriber.configureRecognizer(localeIdentifier: localeIdentifier)
+        transcriber.configureRecognizer(
+            localeIdentifier: localeIdentifier,
+            autoDetect: autoDetectLanguage,
+            candidateLocales: candidateLocales
+        )
 
         let sessionTitle = (title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? Self.defaultTitle()
@@ -340,7 +346,8 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
 
         sampleTimer?.invalidate()
         sampleTimer = nil
-        transcriber.stop()
+        // Flush any remaining partial speech BEFORE stopping so the final sentence is never dropped.
+        transcriber.stop(at: elapsed)
 
         if !simulatedCaptureMode {
             audioEngine.inputNode.removeTap(onBus: 0)
@@ -350,13 +357,14 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         audioFile = nil
 
         let partial = transcriber.livePartialText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !partial.isEmpty && liveSegments.isEmpty {
+        if !partial.isEmpty && liveSegments.last?.text != partial {
+            let start = max(0, liveSegments.last?.endTime ?? 0)
             liveSegments.append(TranscriptSegment(
-                startTime: 0,
-                endTime: max(1.0, elapsed),
+                startTime: start,
+                endTime: max(start + 0.8, elapsed),
                 text: partial,
                 confidence: 0.9,
-                speakerLabel: "On-Device Speech",
+                speakerLabel: transcriber.activeEngineLabel,
                 kind: .speech
             ))
         }
@@ -756,9 +764,11 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
             try? session.setSupportsMultichannelContent(false)
 
         case .standard:
+            // Default mode preserves full-bandwidth natural capture (including far-field / speaker audio)
+            // without playback-oriented spokenAudio ducking or aggressive VoIP narrowband filtering.
             try session.setCategory(
                 .playAndRecord,
-                mode: .spokenAudio,
+                mode: .default,
                 options: [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP, .mixWithOthers]
             )
             try? session.setSupportsMultichannelContent(false)

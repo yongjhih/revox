@@ -737,8 +737,8 @@ public struct SessionDetailView: View {
                         Spacer()
                         if session.audioFileName != nil {
                             Menu {
-                                Button("Auto (UI Priority · \(uiLanguage.inferredSpeechLocale().rawValue))") {
-                                    retranscribe(locale: uiLanguage.inferredSpeechLocale().rawValue)
+                                Button("Auto-Detect Language (Recommended)") {
+                                    retranscribe(locale: nil)
                                 }
                                 Divider()
                                 Button("English (en-US)") { retranscribe(locale: "en-US") }
@@ -747,17 +747,28 @@ public struct SessionDetailView: View {
                                 Button("日本語 (ja-JP)") { retranscribe(locale: "ja-JP") }
                                 Button("한국어 (ko-KR)") { retranscribe(locale: "ko-KR") }
                             } label: {
-                                Label(isRetranscribing ? "Transcribing..." : L("detail.retranscribe"), systemImage: "waveform.and.magnifyingglass")
-                                    .font(.caption.weight(.semibold))
+                                Label(
+                                    (isRetranscribing || store.refiningSessionIds.contains(session.id)) ? "Refining..." : L("detail.retranscribe"),
+                                    systemImage: "waveform.and.magnifyingglass"
+                                )
+                                .font(.caption.weight(.semibold))
                             }
-                            .disabled(isRetranscribing)
+                            .disabled(isRetranscribing || store.refiningSessionIds.contains(session.id))
                         }
                         Text("\(filteredSegments.count) lines")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
 
-                    if let msg = retranscribeMessage {
+                    if store.refiningSessionIds.contains(session.id) {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Refining transcript accuracy with Apple SpeechAnalyzer...")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let msg = retranscribeMessage {
                         Text(msg)
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -795,29 +806,42 @@ public struct SessionDetailView: View {
         }
     }
 
-    private func retranscribe(locale: String) {
+    private func retranscribe(locale: String?) {
         guard let fileName = session.audioFileName else { return }
         let fileURL = recorder.audioDirectoryURL().appendingPathComponent(fileName)
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             retranscribeMessage = "Audio file not found on device."
             return
         }
+        let autoDetect = (locale == nil)
+        let preferredLocales = autoDetect
+            ? SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
+            : [locale!]
+
         isRetranscribing = true
-        retranscribeMessage = "Running full-file Apple Speech recognition (\(locale))..."
+        retranscribeMessage = autoDetect
+            ? "Auto-detecting spoken language & running full-file Apple SpeechAnalyzer..."
+            : "Running full-file Apple SpeechAnalyzer (\(locale!))..."
+
         Task {
             _ = await recorder.transcriber.requestAuthorization()
-            let segments = await SpeechTranscriber.transcribeFile(
+            let result = await SpeechTranscriber.transcribeFileAutoDetect(
                 url: fileURL,
-                localeIdentifier: locale,
+                preferredLocales: preferredLocales,
+                autoDetect: autoDetect,
                 activitySamples: session.activitySamples,
                 speakers: session.speakers
             )
             isRetranscribing = false
-            if segments.isEmpty {
-                retranscribeMessage = "No speech recognized for \(locale). Try switching language."
+            if result.segments.isEmpty {
+                retranscribeMessage = "No speech recognized. Try choosing another language."
             } else {
-                store.replaceTranscript(sessionId: session.id, segments: segments, localeIdentifier: locale)
-                retranscribeMessage = "Updated \(segments.count) transcript segments (\(locale))."
+                store.replaceTranscript(
+                    sessionId: session.id,
+                    segments: result.segments,
+                    localeIdentifier: result.detectedLocale
+                )
+                retranscribeMessage = "Updated \(result.segments.count) lines via \(result.engineName) (\(result.detectedLocale))."
             }
         }
     }

@@ -6,6 +6,7 @@ public final class RecordingStore: ObservableObject {
     @Published public private(set) var sessions: [RecordingSession] = []
     @Published public private(set) var voicePeople: [VoicePerson] = []
     @Published public var selectedSessionId: String?
+    @Published public var refiningSessionIds: Set<String> = []
 
     private let storageURL: URL
     private let peopleURL: URL
