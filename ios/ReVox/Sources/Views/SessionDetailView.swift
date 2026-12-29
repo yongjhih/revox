@@ -374,6 +374,82 @@ public struct SessionDetailView: View {
                     Text("Label where this recording was captured so it groups neatly in Places.")
                 }
 
+                // Live Model Download / Transcription / YouTube Scan Progress Banner on Details Page
+                if let dl = store.modelDownload {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .foregroundStyle(.tint)
+                            Text("Downloading Apple Speech Model (\(dl.locale))")
+                                .font(.caption.weight(.semibold))
+                            Spacer()
+                            Text("\(Int((dl.fraction * 100).rounded()))%")
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        ProgressView(value: dl.fraction)
+                            .tint(.accentColor)
+                    }
+                    .padding(12)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                if let prog = store.sessionProgress[session.id] {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(prog.label)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color(red: 0.16, green: 0.62, blue: 0.56))
+                            Spacer()
+                            if let frac = prog.fraction {
+                                Text("\(Int((frac * 100).rounded()))%")
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if let frac = prog.fraction {
+                            ProgressView(value: frac)
+                                .tint(Color(red: 0.16, green: 0.62, blue: 0.56))
+                        } else {
+                            ProgressView()
+                                .progressViewStyle(.linear)
+                                .tint(Color(red: 0.16, green: 0.62, blue: 0.56))
+                        }
+                        if let detail = prog.detail {
+                            Text(detail)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(12)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                } else if session.youtubeVideoId != nil {
+                    let coverage = RecordingStore.scannedCoverageFraction(for: session)
+                    if coverage < 0.85 {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Image(systemName: coverage == 0 ? "waveform.badge.magnifyingglass" : "waveform.circle.fill")
+                                    .foregroundStyle(Color(red: 0.16, green: 0.62, blue: 0.56))
+                                Text(coverage == 0 ? "Transcript Not Scanned Yet" : "YouTube Transcript Scan Progress")
+                                    .font(.caption.weight(.semibold))
+                                Spacer()
+                                Text("\(Int((coverage * 100).rounded()))%")
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            ProgressView(value: coverage)
+                                .tint(Color(red: 0.16, green: 0.62, blue: 0.56))
+                            Text("Seek to any part of the video and press Play to scan & transcribe from there first.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(12)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+
                 // Inline synchronized YouTube player (single Play flow: playing automatically scans from your seek position!)
                 if let videoId = session.youtubeVideoId {
                     VStack(alignment: .leading, spacing: 8) {
@@ -431,6 +507,13 @@ public struct SessionDetailView: View {
                                         finishYouTubeScan(pauseVideo: false)
                                     } else if playing && isCapturingYouTube {
                                         let expected = ytCaptureStartOffset + recorder.elapsed
+                                        let liveCoverage = min(1.0, max(RecordingStore.scannedCoverageFraction(for: session), (recorder.elapsed) / max(1.0, session.duration)))
+                                        store.setProgress(
+                                            sessionId: session.id,
+                                            label: "Scanning YouTube from \(TimecodeFormatter.format(ytCaptureStartOffset))",
+                                            fraction: liveCoverage,
+                                            detail: "\(recorder.transcriber.activeEngineLabel) · \(recorder.transcriber.localeIdentifier)"
+                                        )
                                         if abs(time - expected) > 3.5 && recorder.elapsed > 1.0 {
                                             finishYouTubeScan(pauseVideo: false)
                                             if !isTimeAlreadyScanned(time) {
@@ -968,6 +1051,13 @@ public struct SessionDetailView: View {
         guard !isCapturingYouTube else { return }
         ytCaptureStartOffset = max(0, offset)
         isCapturingYouTube = true
+        let baseCoverage = RecordingStore.scannedCoverageFraction(for: session)
+        store.setProgress(
+            sessionId: session.id,
+            label: "Scanning YouTube from \(TimecodeFormatter.format(ytCaptureStartOffset))",
+            fraction: baseCoverage,
+            detail: "Starting direct YouTube App Audio capture..."
+        )
 
         let candidates = SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
         let primaryLocale = speechChoice.resolvedLocaleIdentifier(uiLanguage: uiLanguage)
@@ -1032,9 +1122,15 @@ public struct SessionDetailView: View {
             replaceEnd: spanEnd
         )
 
-        guard let fileName = captured.audioFileName, captured.duration >= 1.2 else { return }
+        guard let fileName = captured.audioFileName, captured.duration >= 1.2 else {
+            store.clearProgress(sessionId: session.id)
+            return
+        }
         let fileURL = recorder.audioDirectoryURL().appendingPathComponent(fileName)
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            store.clearProgress(sessionId: session.id)
+            return
+        }
 
         let shouldAuto = (speechChoice == .auto)
         let preferredLocales = shouldAuto
@@ -1042,8 +1138,17 @@ public struct SessionDetailView: View {
             : [speechChoice.resolvedLocaleIdentifier(uiLanguage: uiLanguage)]
 
         store.refiningSessionIds.insert(session.id)
+        store.setProgress(
+            sessionId: session.id,
+            label: "Refining scanned segment (\(TimecodeFormatter.format(offset))–\(TimecodeFormatter.format(spanEnd)))...",
+            fraction: nil,
+            detail: "Running Apple SpeechAnalyzer accuracy pass"
+        )
         Task {
-            defer { store.refiningSessionIds.remove(session.id) }
+            defer {
+                store.refiningSessionIds.remove(session.id)
+                store.clearProgress(sessionId: session.id)
+            }
             let result = await SpeechTranscriber.transcribeFileAutoDetect(
                 url: fileURL,
                 preferredLocales: preferredLocales,
@@ -1095,8 +1200,14 @@ public struct SessionDetailView: View {
         retranscribeMessage = autoDetect
             ? "Auto-detecting spoken language & running full-file Apple SpeechAnalyzer..."
             : "Running full-file Apple SpeechAnalyzer (\(locale!))..."
+        store.setProgress(
+            sessionId: session.id,
+            label: autoDetect ? "Auto-detecting language & transcribing..." : "Transcribing (\(locale!))...",
+            fraction: nil
+        )
 
         Task {
+            defer { store.clearProgress(sessionId: session.id) }
             _ = await recorder.transcriber.requestAuthorization()
             let result = await SpeechTranscriber.transcribeFileAutoDetect(
                 url: fileURL,

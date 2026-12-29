@@ -60,6 +60,8 @@ public final class SpeechTranscriber: ObservableObject {
     /// Fired when `Auto` live detection switches language so garbled wrong-language live segments can be pruned.
     public var onLanguageHotSwapped: ((String) -> Void)?
 
+    public static var onModelDownloadProgress: (@MainActor @Sendable (String, Double?) -> Void)?
+
     /// Pre-reserves & pre-downloads iOS 26+ `Speech.SpeechAnalyzer` assets for the priority locales
     /// (e.g. UI language + English) at app launch so both live capture and post-recording refinement
     /// run natively on-device without falling back to legacy `SFSpeechRecognizer`.
@@ -96,16 +98,37 @@ public final class SpeechTranscriber: ObservableObject {
             return true
         }
         if let req = try? await Speech.AssetInventory.assetInstallationRequest(supporting: [probeModule]) {
-            if waitForDownload {
+            let locLabel = resolved.identifier
+            let progress = req.progress
+            let runDownload: @Sendable () async -> Bool = {
+                let poller = Task {
+                    while !Task.isCancelled {
+                        let frac = max(0.0, min(1.0, progress.fractionCompleted))
+                        await MainActor.run {
+                            SpeechTranscriber.onModelDownloadProgress?(locLabel, frac)
+                        }
+                        try? await Task.sleep(nanoseconds: 250_000_000)
+                    }
+                }
+                defer {
+                    poller.cancel()
+                    Task { @MainActor in
+                        SpeechTranscriber.onModelDownloadProgress?(locLabel, nil)
+                    }
+                }
                 do {
                     try await req.downloadAndInstall()
                     return await Speech.AssetInventory.status(forModules: [probeModule]) == .installed
                 } catch {
                     return false
                 }
+            }
+
+            if waitForDownload {
+                return await runDownload()
             } else {
                 Task.detached(priority: .utility) {
-                    try? await req.downloadAndInstall()
+                    _ = await runDownload()
                 }
             }
         }

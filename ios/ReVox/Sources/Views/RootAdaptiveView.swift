@@ -245,6 +245,14 @@ public struct RootAdaptiveView: View {
             if !server.isRunning {
                 server.start(port: 8421)
             }
+            SpeechTranscriber.onModelDownloadProgress = { [weak store] locale, fraction in
+                guard let store else { return }
+                if let fraction {
+                    store.modelDownload = RecordingStore.ModelDownloadState(locale: locale, fraction: fraction)
+                } else {
+                    store.modelDownload = nil
+                }
+            }
             let priorityLocales = SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
             Task {
                 await SpeechTranscriber.prepareAssets(for: priorityLocales)
@@ -314,6 +322,25 @@ public struct RootAdaptiveView: View {
 
     private func recordingsHomeList(isSplitView: Bool) -> some View {
         List(selection: isSplitView ? $store.selectedSessionId : nil) {
+            if let dl = store.modelDownload {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Label("Downloading Speech Model (\(dl.locale))", systemImage: "arrow.down.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tint)
+                            Spacer()
+                            Text("\(Int((dl.fraction * 100).rounded()))%")
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        ProgressView(value: dl.fraction)
+                            .tint(.accentColor)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
             if filterPersonId != nil || filterPlaceId != nil {
                 Section {
                     HStack(spacing: 8) {
@@ -393,6 +420,54 @@ public struct RootAdaptiveView: View {
             // Subtle Google Recorder-style acoustic activity sparkline
             MiniActivityStripView(samples: session.activitySamples)
                 .frame(height: 14)
+
+            // Live Transcription / YouTube Scan / Model Download Progress Indicator in Recordings List
+            if let prog = store.sessionProgress[session.id] {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(prog.label)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color(red: 0.16, green: 0.62, blue: 0.56))
+                            .lineLimit(1)
+                        Spacer()
+                        if let frac = prog.fraction {
+                            Text("\(Int((frac * 100).rounded()))%")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let frac = prog.fraction {
+                        ProgressView(value: frac)
+                            .tint(Color(red: 0.16, green: 0.62, blue: 0.56))
+                    } else {
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                            .tint(Color(red: 0.16, green: 0.62, blue: 0.56))
+                    }
+                }
+            } else if session.sourceKind == .youtube {
+                let coverage = RecordingStore.scannedCoverageFraction(for: session)
+                if coverage < 0.85 {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Image(systemName: coverage == 0 ? "waveform.badge.magnifyingglass" : "waveform")
+                                .font(.caption2)
+                                .foregroundStyle(Color(red: 0.16, green: 0.62, blue: 0.56))
+                            Text(coverage == 0 ? "Not scanned yet · Play to transcribe" : "YouTube transcript scanned \(Int((coverage * 100).rounded()))%")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text("\(Int((coverage * 100).rounded()))%")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        ProgressView(value: coverage)
+                            .tint(Color(red: 0.16, green: 0.62, blue: 0.56))
+                    }
+                }
+            }
 
             HStack(spacing: 8) {
                 Text(session.createdAt, style: .date)
@@ -880,9 +955,15 @@ public struct RootAdaptiveView: View {
             : [effectiveSpeechLocale]
 
         store.refiningSessionIds.insert(session.id)
+        store.setProgress(
+            sessionId: session.id,
+            label: shouldAutoDetect ? "Detecting language & refining transcript..." : "Refining transcript (\(effectiveSpeechLocale))...",
+            fraction: nil
+        )
         Task {
             defer {
                 store.refiningSessionIds.remove(session.id)
+                store.clearProgress(sessionId: session.id)
             }
             let result = await SpeechTranscriber.transcribeFileAutoDetect(
                 url: fileURL,

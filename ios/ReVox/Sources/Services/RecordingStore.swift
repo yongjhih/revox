@@ -3,10 +3,32 @@ import UIKit
 
 @MainActor
 public final class RecordingStore: ObservableObject {
+    public struct SessionTaskProgress: Equatable, Sendable {
+        public let label: String
+        public let fraction: Double? // nil = indeterminate spinner/bar
+        public let detail: String?
+
+        public init(label: String, fraction: Double? = nil, detail: String? = nil) {
+            self.label = label
+            self.fraction = fraction.map { min(1.0, max(0.0, $0)) }
+            self.detail = detail
+        }
+    }
+
+    public struct ModelDownloadState: Equatable, Sendable {
+        public let locale: String
+        public let fraction: Double
+    }
+
     @Published public private(set) var sessions: [RecordingSession] = []
     @Published public private(set) var voicePeople: [VoicePerson] = []
     @Published public var selectedSessionId: String?
     @Published public var refiningSessionIds: Set<String> = []
+    /// Live per-session progress (YouTube scan progress, SpeechAnalyzer refinement, model download).
+    /// Observed by BOTH Recordings List rows and Session Detail View.
+    @Published public var sessionProgress: [String: SessionTaskProgress] = [:]
+    /// Live Apple SpeechAnalyzer model download progress (locale + 0...1 fraction), nil when idle.
+    @Published public var modelDownload: ModelDownloadState? = nil
 
     private let storageURL: URL
     private let peopleURL: URL
@@ -146,6 +168,33 @@ public final class RecordingStore: ObservableObject {
         guard let idx = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
         sessions[idx].location = location
         persist()
+    }
+
+    public func setProgress(sessionId: String, label: String, fraction: Double? = nil, detail: String? = nil) {
+        sessionProgress[sessionId] = SessionTaskProgress(label: label, fraction: fraction, detail: detail)
+    }
+
+    public func clearProgress(sessionId: String) {
+        sessionProgress.removeValue(forKey: sessionId)
+    }
+
+    /// Computes how much of a session's timeline (0...1) already has scanned/transcribed coverage.
+    public static func scannedCoverageFraction(for session: RecordingSession) -> Double {
+        guard !session.transcript.isEmpty, session.duration > 0 else { return 0 }
+        let sorted = session.transcript
+            .map { max(0, $0.startTime)...max(max(0, $0.startTime) + 0.5, $0.endTime) }
+            .sorted { $0.lowerBound < $1.lowerBound }
+        var merged: [ClosedRange<Double>] = [sorted[0]]
+        for r in sorted.dropFirst() {
+            let last = merged[merged.count - 1]
+            if r.lowerBound <= last.upperBound + 4.0 {
+                merged[merged.count - 1] = last.lowerBound...max(last.upperBound, r.upperBound)
+            } else {
+                merged.append(r)
+            }
+        }
+        let covered = merged.reduce(0.0) { $0 + ($1.upperBound - $1.lowerBound) }
+        return min(1.0, max(0.0, covered / max(1.0, session.duration)))
     }
 
     public func replaceTranscript(sessionId: String, segments: [TranscriptSegment], localeIdentifier: String) {
