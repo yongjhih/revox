@@ -2,13 +2,13 @@ import SwiftUI
 import WebKit
 
 /// Inline official YouTube embed player (`youtube-nocookie.com`) with bi-directional
-/// timeline sync: scrubbing ReVox seeks YouTube, and playing YouTube advances ReVox's
-/// Activity Timeline & CC Subtitle Stage in real time.
+/// timeline sync and explicit one-way play/pause/seek triggers (zero JS<->Swift feedback loops).
 public struct YouTubePlayerView: UIViewRepresentable {
     let videoId: String
     let seekTrigger: Int
     let seekSeconds: Double
-    let isPlaying: Bool
+    let playTrigger: Int
+    let pauseTrigger: Int
     var onTimeUpdate: ((Double, Bool) -> Void)? = nil
 
     public func makeCoordinator() -> Coordinator {
@@ -26,6 +26,9 @@ public struct YouTubePlayerView: UIViewRepresentable {
         webView.isOpaque = false
         webView.backgroundColor = .black
         context.coordinator.loadedVideoId = videoId
+        context.coordinator.lastSeekTrigger = seekTrigger
+        context.coordinator.lastPlayTrigger = playTrigger
+        context.coordinator.lastPauseTrigger = pauseTrigger
         loadVideo(in: webView, videoId: videoId, start: seekSeconds)
         return webView
     }
@@ -40,6 +43,8 @@ public struct YouTubePlayerView: UIViewRepresentable {
         if context.coordinator.loadedVideoId != videoId {
             context.coordinator.loadedVideoId = videoId
             context.coordinator.lastSeekTrigger = seekTrigger
+            context.coordinator.lastPlayTrigger = playTrigger
+            context.coordinator.lastPauseTrigger = pauseTrigger
             loadVideo(in: webView, videoId: videoId, start: seekSeconds)
             return
         }
@@ -47,18 +52,18 @@ public struct YouTubePlayerView: UIViewRepresentable {
         if context.coordinator.lastSeekTrigger != seekTrigger {
             context.coordinator.lastSeekTrigger = seekTrigger
             let sec = max(0, seekSeconds)
-            let js = "if (window.ytPlayer && window.ytPlayer.seekTo) { window.ytPlayer.seekTo(\(sec), true); }"
+            let js = "window.revoxSeek && window.revoxSeek(\(sec));"
             webView.evaluateJavaScript(js, completionHandler: nil)
         }
 
-        if context.coordinator.lastIsPlaying != isPlaying {
-            context.coordinator.lastIsPlaying = isPlaying
-            // Avoid bouncing state back to JS if JS itself initiated the play/pause state change
-            if context.coordinator.lastReportedPlaying != isPlaying {
-                let cmd = isPlaying ? "playVideo" : "pauseVideo"
-                let js = "if (window.ytPlayer && window.ytPlayer.\(cmd)) { window.ytPlayer.\(cmd)(); }"
-                webView.evaluateJavaScript(js, completionHandler: nil)
-            }
+        if context.coordinator.lastPlayTrigger != playTrigger {
+            context.coordinator.lastPlayTrigger = playTrigger
+            webView.evaluateJavaScript("window.revoxPlay && window.revoxPlay();", completionHandler: nil)
+        }
+
+        if context.coordinator.lastPauseTrigger != pauseTrigger {
+            context.coordinator.lastPauseTrigger = pauseTrigger
+            webView.evaluateJavaScript("window.revoxPause && window.revoxPause();", completionHandler: nil)
         }
     }
 
@@ -76,15 +81,45 @@ public struct YouTubePlayerView: UIViewRepresentable {
         <script src="https://www.youtube.com/iframe_api"></script>
         <script>
           var syncTimer = null;
-          function postSync() {
-            if (!window.ytPlayer || !window.ytPlayer.getCurrentTime) return;
-            var t = window.ytPlayer.getCurrentTime();
+          var playerReady = false;
+          var pendingPlay = false;
+          var pendingSeek = null;
+
+          window.revoxPlay = function() {
+            if (playerReady && window.ytPlayer) {
+              try { window.ytPlayer.unMute(); window.ytPlayer.setVolume(100); } catch(e) {}
+              window.ytPlayer.playVideo();
+            } else {
+              pendingPlay = true;
+            }
+          };
+
+          window.revoxPause = function() {
+            pendingPlay = false;
+            if (playerReady && window.ytPlayer && window.ytPlayer.pauseVideo) {
+              window.ytPlayer.pauseVideo();
+            }
+          };
+
+          window.revoxSeek = function(sec) {
+            if (playerReady && window.ytPlayer && window.ytPlayer.seekTo) {
+              window.ytPlayer.seekTo(sec, true);
+            } else {
+              pendingSeek = sec;
+            }
+          };
+
+          function postSync(force) {
+            if (!playerReady || !window.ytPlayer || !window.ytPlayer.getCurrentTime) return;
             var st = window.ytPlayer.getPlayerState ? window.ytPlayer.getPlayerState() : -1;
-            var playing = (st === 1);
+            var active = (st === 1 || st === 3); // 1 = playing, 3 = buffering
+            if (!force && !active) return;
+            var t = window.ytPlayer.getCurrentTime();
             if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ytSync) {
-              window.webkit.messageHandlers.ytSync.postMessage({ time: t, playing: playing });
+              window.webkit.messageHandlers.ytSync.postMessage({ time: t, playing: active });
             }
           }
+
           function onYouTubeIframeAPIReady() {
             window.ytPlayer = new YT.Player('player', {
               width: '100%',
@@ -94,10 +129,20 @@ public struct YouTubePlayerView: UIViewRepresentable {
               playerVars: { playsinline: 1, rel: 0, cc_load_policy: 1, start: \(startInt) },
               events: {
                 onReady: function() {
+                  playerReady = true;
+                  if (pendingSeek !== null) {
+                    window.ytPlayer.seekTo(pendingSeek, true);
+                    pendingSeek = null;
+                  }
+                  if (pendingPlay) {
+                    pendingPlay = false;
+                    try { window.ytPlayer.unMute(); window.ytPlayer.setVolume(100); } catch(e) {}
+                    window.ytPlayer.playVideo();
+                  }
                   if (syncTimer) clearInterval(syncTimer);
-                  syncTimer = setInterval(postSync, 200);
+                  syncTimer = setInterval(function() { postSync(false); }, 200);
                 },
-                onStateChange: function() { postSync(); }
+                onStateChange: function() { postSync(true); }
               }
             });
           }
@@ -111,8 +156,8 @@ public struct YouTubePlayerView: UIViewRepresentable {
     public final class Coordinator: NSObject, WKScriptMessageHandler {
         var loadedVideoId: String = ""
         var lastSeekTrigger: Int = 0
-        var lastIsPlaying: Bool = false
-        var lastReportedPlaying: Bool = false
+        var lastPlayTrigger: Int = 0
+        var lastPauseTrigger: Int = 0
         var onTimeUpdate: ((Double, Bool) -> Void)?
 
         init(onTimeUpdate: ((Double, Bool) -> Void)?) {
@@ -125,7 +170,6 @@ public struct YouTubePlayerView: UIViewRepresentable {
                   let time = dict["time"] as? Double,
                   time.isFinite else { return }
             let playing = (dict["playing"] as? Bool) ?? false
-            lastReportedPlaying = playing
             Task { @MainActor in
                 self.onTimeUpdate?(time, playing)
             }

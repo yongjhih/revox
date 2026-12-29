@@ -33,6 +33,8 @@ public struct SessionDetailView: View {
     @State private var hasScannedSleep: Bool = false
     @State private var showCCSubtitles: Bool = true
     @State private var ytSeekTrigger: Int = 0
+    @State private var ytPlayTrigger: Int = 0
+    @State private var ytPauseTrigger: Int = 0
     @State private var showYouTubeVideo: Bool = true
     @State private var isCapturingYouTube: Bool = false
     @State private var ytCaptureStartOffset: Double = 0
@@ -339,7 +341,8 @@ public struct SessionDetailView: View {
                                 videoId: videoId,
                                 seekTrigger: ytSeekTrigger,
                                 seekSeconds: activePlaybackTime,
-                                isPlaying: isCapturingYouTube || isPlayingThisSession,
+                                playTrigger: ytPlayTrigger,
+                                pauseTrigger: ytPauseTrigger,
                                 onTimeUpdate: { time, playing in
                                     recorder.syncExternalPlaybackTime(time, isPlaying: playing, for: session)
                                 }
@@ -527,7 +530,18 @@ public struct SessionDetailView: View {
                         recorder.seek(to: t, in: session)
                         ytSeekTrigger += 1
                     },
-                    onTogglePlay: { recorder.loadAndTogglePlay(session: session) },
+                    onTogglePlay: {
+                        if session.youtubeVideoId != nil && session.audioFileName == nil {
+                            if isPlayingThisSession {
+                                ytPauseTrigger += 1
+                                recorder.pausePlayback()
+                            } else {
+                                ytPlayTrigger += 1
+                            }
+                        } else {
+                            recorder.loadAndTogglePlay(session: session)
+                        }
+                    },
                     onPrevSpike: {
                         recorder.jumpToPreviousActivity(in: session, kindFilter: filter.activityKind)
                         ytSeekTrigger += 1
@@ -870,6 +884,7 @@ public struct SessionDetailView: View {
         let candidates = SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
         let primaryLocale = speechChoice.resolvedLocaleIdentifier(uiLanguage: uiLanguage)
         Task {
+            // 1. Activate AVAudioSession (.playAndRecord + .defaultToSpeaker + .mixWithOthers) FIRST!
             await recorder.startRecording(
                 title: session.title,
                 localeIdentifier: primaryLocale,
@@ -877,11 +892,17 @@ public struct SessionDetailView: View {
                 candidateLocales: candidates,
                 sourceKind: .youtube
             )
+            // 2. THEN trigger YouTube playVideo() AFTER AVAudioSession is active so iOS never interrupts/pauses WKWebView!
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            if isCapturingYouTube {
+                ytPlayTrigger += 1
+            }
         }
     }
 
     private func stopYouTubeLiveCapture() {
         isCapturingYouTube = false
+        ytPauseTrigger += 1
         let offset = ytCaptureStartOffset
         guard let captured = recorder.stopRecording() else { return }
 
