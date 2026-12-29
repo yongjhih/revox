@@ -1110,9 +1110,11 @@ public struct SessionDetailView: View {
             )
         }
 
+        // Save ONLY transcript + timeline + speakers (never persist downloaded YouTube audio on disk;
+        // playback in Details streams the exact seeked segment live from YouTubePlayerView).
         store.mergeTranscriptRange(
             sessionId: session.id,
-            audioFileName: captured.audioFileName,
+            audioFileName: nil,
             duration: spanEnd,
             localeIdentifier: captured.localeIdentifier,
             speakers: captured.speakers,
@@ -1122,12 +1124,16 @@ public struct SessionDetailView: View {
             replaceEnd: spanEnd
         )
 
-        guard let fileName = captured.audioFileName, captured.duration >= 1.2 else {
+        guard let scratchPath = captured.audioFileName else {
             store.clearProgress(sessionId: session.id)
             return
         }
-        let fileURL = recorder.audioDirectoryURL().appendingPathComponent(fileName)
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+        let scratchURL = scratchPath.hasPrefix("/")
+            ? URL(fileURLWithPath: scratchPath)
+            : recorder.audioDirectoryURL().appendingPathComponent(scratchPath)
+
+        guard captured.duration >= 1.2, FileManager.default.fileExists(atPath: scratchURL.path) else {
+            try? FileManager.default.removeItem(at: scratchURL)
             store.clearProgress(sessionId: session.id)
             return
         }
@@ -1146,11 +1152,13 @@ public struct SessionDetailView: View {
         )
         Task {
             defer {
+                // Always delete temporary YouTube audio scratch file right after ASR finishes!
+                try? FileManager.default.removeItem(at: scratchURL)
                 store.refiningSessionIds.remove(session.id)
                 store.clearProgress(sessionId: session.id)
             }
             let result = await SpeechTranscriber.transcribeFileAutoDetect(
-                url: fileURL,
+                url: scratchURL,
                 preferredLocales: preferredLocales,
                 autoDetect: shouldAuto,
                 activitySamples: captured.activitySamples,

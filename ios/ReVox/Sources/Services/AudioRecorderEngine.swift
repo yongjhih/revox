@@ -393,16 +393,18 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         }
 
         rp.isMicrophoneEnabled = false
-        let fileName = "revox-app-\(Int(Date().timeIntervalSince1970)).caf"
-        let fileURL = audioDirectoryURL().appendingPathComponent(fileName)
-        self.activeFileName = fileName
+        // Store YouTube App Audio capture only in a temporary scratch buffer for SpeechAnalyzer refinement;
+        // never permanently hoard downloaded YouTube audio on disk (Details streams live from YouTubePlayerView).
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("revox-yt-scratch-\(UUID().uuidString).caf")
+        self.activeFileName = tempURL.path
         self.appAudioFileLock.withLock { $0.file = nil }
 
         let startedError: Error? = await withCheckedContinuation { continuation in
             var resumed = false
             rp.startCapture { [weak self] sampleBuffer, bufferType, _ in
                 guard let self, bufferType == .audioApp else { return }
-                self.handleReplayKitAppAudio(sampleBuffer: sampleBuffer, destinationURL: fileURL)
+                self.handleReplayKitAppAudio(sampleBuffer: sampleBuffer, destinationURL: tempURL)
             } completionHandler: { error in
                 guard !resumed else { return }
                 resumed = true
@@ -649,7 +651,9 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
 
         let savedFileName = activeFileName
         let hardwareDuration: Double? = savedFileName.flatMap { name in
-            let url = audioDirectoryURL().appendingPathComponent(name)
+            let url = name.hasPrefix("/")
+                ? URL(fileURLWithPath: name)
+                : audioDirectoryURL().appendingPathComponent(name)
             guard let file = try? AVAudioFile(forReading: url), file.processingFormat.sampleRate > 0 else { return nil }
             return Double(file.length) / file.processingFormat.sampleRate
         }
