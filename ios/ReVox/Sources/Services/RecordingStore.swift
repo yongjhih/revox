@@ -41,8 +41,8 @@ public final class RecordingStore: ObservableObject {
         if let data = try? Data(contentsOf: storageURL),
            let decoded = try? JSONDecoder.revox.decode([RecordingSession].self, from: data),
            !decoded.isEmpty {
-            // Strip legacy synthetic placeholder transcripts from older YouTube test sessions so
-            // real YouTube videos NEVER display fake hardcoded ReVox demo copy against real CC.
+            // Upgrade legacy YouTube test sessions (fake copy or emptied by prior cleanup) to authentic
+            // official CC when matching a built-in preset video ID, so they behave as already-scanned saved recordings.
             let legacyFakeMarkers = [
                 "You can also lock sensitive interview recordings individually with a Passkey before anyone can listen.",
                 "Notice how natural pauses between ideas create clear quiet floors",
@@ -56,7 +56,31 @@ public final class RecordingStore: ObservableObject {
                 let hasFakeCopy = session.transcript.contains { seg in
                     legacyFakeMarkers.contains { seg.text.contains($0) }
                 }
-                guard hasFakeCopy else { return session }
+                let needsUpgrade = hasFakeCopy || (session.transcript.isEmpty && session.audioFileName == nil)
+                guard needsUpgrade else { return session }
+
+                if let vid = session.youtubeVideoId,
+                   let matchingPreset = YouTubeInputImporter.presets.first(where: {
+                       YouTubeInputImporter.parseURL($0.url)?.videoId == vid
+                   }) {
+                    let rebuilt = YouTubeInputImporter.buildSession(
+                        parsed: ParsedYouTubeURL(videoId: vid),
+                        title: matchingPreset.title,
+                        channelName: matchingPreset.channel,
+                        durationSeconds: matchingPreset.duration,
+                        transcriptText: matchingPreset.sampleTranscript,
+                        isPasskeyProtected: session.isPasskeyProtected
+                    )
+                    var upgraded = session
+                    upgraded.title = matchingPreset.title
+                    upgraded.duration = rebuilt.duration
+                    upgraded.localeIdentifier = "en-US"
+                    upgraded.speakers = rebuilt.speakers
+                    upgraded.activitySamples = rebuilt.activitySamples
+                    upgraded.transcript = rebuilt.transcript
+                    return upgraded
+                }
+
                 var cleaned = session
                 cleaned.transcript = []
                 cleaned.speakers = []

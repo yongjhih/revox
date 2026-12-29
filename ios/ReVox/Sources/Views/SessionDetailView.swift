@@ -103,6 +103,21 @@ public struct SessionDetailView: View {
         return merged
     }
 
+    /// Returns `true` when `time` is already covered by a previously scanned/saved transcript range
+    /// (so pressing Play simply plays back cleanly without triggering audio capture or ReplayKit!).
+    private func isTimeAlreadyScanned(_ time: Double) -> Bool {
+        scannedRanges.contains { r in
+            time >= r.lowerBound - 2.0 && time <= r.upperBound + 2.0
+        }
+    }
+
+    /// True if the whole session already has saved transcript/CC covering its timeline (no live scan needed on Play).
+    private var isMostlyScanned: Bool {
+        guard !session.transcript.isEmpty else { return false }
+        let covered = scannedRanges.reduce(0.0) { $0 + ($1.upperBound - $1.lowerBound) }
+        return covered >= min(30.0, session.duration * 0.4)
+    }
+
     /// Live scan frontier growing from the user's playback seek position (`ytCaptureStartOffset`) up to current playback time.
     private var activeScanRange: ClosedRange<Double>? {
         guard isCapturingYouTube else { return nil }
@@ -371,22 +386,26 @@ public struct SessionDetailView: View {
                                 ytAutoScanOnPlay.toggle()
                                 if !ytAutoScanOnPlay && isCapturingYouTube {
                                     finishYouTubeScan(pauseVideo: false)
-                                } else if ytAutoScanOnPlay && isPlayingThisSession && !isCapturingYouTube {
+                                } else if ytAutoScanOnPlay && isPlayingThisSession && !isCapturingYouTube && !isTimeAlreadyScanned(activePlaybackTime) {
                                     beginYouTubeScan(from: activePlaybackTime, triggerPlay: false)
                                 }
                             } label: {
                                 Label(
-                                    ytAutoScanOnPlay ? (isCapturingYouTube ? "Scanning" : "Auto-Scan ON") : "Auto-Scan OFF",
-                                    systemImage: ytAutoScanOnPlay ? "waveform.badge.mic" : "mic.slash"
+                                    isCapturingYouTube
+                                        ? "Scanning"
+                                        : (isMostlyScanned ? "Scanned" : (ytAutoScanOnPlay ? "Scan Unscanned" : "Scan OFF")),
+                                    systemImage: isCapturingYouTube
+                                        ? "waveform.circle.fill"
+                                        : (isMostlyScanned ? "checkmark.circle.fill" : (ytAutoScanOnPlay ? "waveform" : "waveform.slash"))
                                 )
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .background(
-                                    (isCapturingYouTube ? Color(red: 0.16, green: 0.62, blue: 0.56) : Color.secondary).opacity(0.18),
+                                    ((isCapturingYouTube || isMostlyScanned) ? Color(red: 0.16, green: 0.62, blue: 0.56) : Color.secondary).opacity(0.18),
                                     in: Capsule()
                                 )
-                                .foregroundStyle(isCapturingYouTube ? Color(red: 0.22, green: 0.78, blue: 0.72) : .secondary)
+                                .foregroundStyle((isCapturingYouTube || isMostlyScanned) ? Color(red: 0.22, green: 0.78, blue: 0.72) : .secondary)
                             }
                             .buttonStyle(.plain)
 
@@ -405,17 +424,18 @@ public struct SessionDetailView: View {
                                 pauseTrigger: ytPauseTrigger,
                                 onTimeUpdate: { time, playing in
                                     recorder.syncExternalPlaybackTime(time, isPlaying: playing, for: session)
-                                    // Follow user tapping Play/Pause directly inside the YouTube player too!
-                                    if playing && ytAutoScanOnPlay && !isCapturingYouTube {
+                                    // ONLY scan unscanned regions (never trigger ReplayKit/capture for already-scanned recordings!)
+                                    if playing && ytAutoScanOnPlay && !isCapturingYouTube && !isTimeAlreadyScanned(time) && !isMostlyScanned {
                                         beginYouTubeScan(from: time, triggerPlay: false)
                                     } else if !playing && isCapturingYouTube && recorder.elapsed > 1.2 {
                                         finishYouTubeScan(pauseVideo: false)
                                     } else if playing && isCapturingYouTube {
-                                        // If user scrubbed YouTube's own bar far away (>3.5s), prioritize scanning from the new seek point!
                                         let expected = ytCaptureStartOffset + recorder.elapsed
                                         if abs(time - expected) > 3.5 && recorder.elapsed > 1.0 {
                                             finishYouTubeScan(pauseVideo: false)
-                                            beginYouTubeScan(from: time, triggerPlay: false)
+                                            if !isTimeAlreadyScanned(time) {
+                                                beginYouTubeScan(from: time, triggerPlay: false)
+                                            }
                                         }
                                     }
                                 }
@@ -588,7 +608,7 @@ public struct SessionDetailView: View {
                         }
                         recorder.seek(to: t, in: session)
                         ytSeekTrigger += 1
-                        if wasScanning && ytAutoScanOnPlay {
+                        if wasScanning && ytAutoScanOnPlay && !isTimeAlreadyScanned(t) {
                             beginYouTubeScan(from: t, triggerPlay: true)
                         }
                     },
@@ -600,10 +620,11 @@ public struct SessionDetailView: View {
                             } else if isPlayingThisSession {
                                 ytPauseTrigger += 1
                                 recorder.pausePlayback()
-                            } else if ytAutoScanOnPlay {
-                                // Single Play action: automatically prioritizes scanning from the user's current seek position!
+                            } else if ytAutoScanOnPlay && !isTimeAlreadyScanned(activePlaybackTime) && !isMostlyScanned {
+                                // Unscanned YouTube region: scan directly from YouTube App Audio starting at seek position
                                 beginYouTubeScan(from: activePlaybackTime, triggerPlay: true)
                             } else {
+                                // Already scanned / saved recording: JUST PLAY cleanly (zero mic, zero ReplayKit)!
                                 ytPlayTrigger += 1
                             }
                         } else {

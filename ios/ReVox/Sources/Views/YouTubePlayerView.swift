@@ -183,9 +183,9 @@ public struct YouTubeImportSheetView: View {
     let onImport: (RecordingSession, Double) -> Void
 
     @State private var urlInput: String = YouTubeInputImporter.presets[0].url
-    @State private var titleOverride: String = ""
-    @State private var useLiveReVoxTranscription: Bool = true
-    @State private var transcriptText: String = ""
+    @State private var titleOverride: String = YouTubeInputImporter.presets[0].title
+    @State private var useLiveReVoxTranscription: Bool = false
+    @State private var transcriptText: String = YouTubeInputImporter.presets[0].sampleTranscript
     @State private var lockWithPasskey: Bool = false
     @State private var isLoading: Bool = false
     @State private var errorMessage: String?
@@ -193,12 +193,13 @@ public struct YouTubeImportSheetView: View {
     public var body: some View {
         NavigationStack {
             Form {
-                Section("Quick Test Presets") {
+                Section("Quick Test Presets (Pre-Scanned Official CC)") {
                     ForEach(YouTubeInputImporter.presets) { preset in
                         Button {
                             urlInput = preset.url
                             titleOverride = preset.title
-                            transcriptText = useLiveReVoxTranscription ? "" : preset.sampleTranscript
+                            useLiveReVoxTranscription = false
+                            transcriptText = preset.sampleTranscript
                             errorMessage = nil
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
@@ -218,10 +219,17 @@ public struct YouTubeImportSheetView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
+                        .onChange(of: urlInput) { _, newVal in
+                            let trimmed = newVal.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !YouTubeInputImporter.presets.contains(where: { $0.url == trimmed }) {
+                                useLiveReVoxTranscription = true
+                                transcriptText = ""
+                            }
+                        }
 
                     TextField("Custom Title (optional)", text: $titleOverride)
 
-                    Toggle("Live Transcribe with ReVox Mic (Recommended)", isOn: $useLiveReVoxTranscription)
+                    Toggle("Scan Live App Audio on Play (Custom URL)", isOn: $useLiveReVoxTranscription)
                         .onChange(of: useLiveReVoxTranscription) { _, liveMode in
                             if liveMode {
                                 transcriptText = ""

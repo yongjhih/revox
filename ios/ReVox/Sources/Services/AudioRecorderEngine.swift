@@ -388,13 +388,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
 
         let rp = RPScreenRecorder.shared()
         guard rp.isAvailable else {
-            await startRecording(
-                title: sessionTitle,
-                localeIdentifier: localeIdentifier,
-                autoDetectLanguage: autoDetectLanguage,
-                candidateLocales: candidateLocales,
-                sourceKind: .youtube
-            )
+            self.lastError = "Direct YouTube App Audio capture (ReplayKit) is not available on this device."
             return
         }
 
@@ -417,15 +411,9 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         }
 
         if let startedError {
+            // Never silently turn on the physical microphone for YouTube playback if ReplayKit was declined.
             self.activeFileName = nil
-            self.lastError = "App Audio capture unavailable (\(startedError.localizedDescription)); falling back to mic."
-            await startRecording(
-                title: sessionTitle,
-                localeIdentifier: localeIdentifier,
-                autoDetectLanguage: autoDetectLanguage,
-                candidateLocales: candidateLocales,
-                sourceKind: .youtube
-            )
+            self.lastError = "App Audio scan paused (\(startedError.localizedDescription))."
             return
         }
 
