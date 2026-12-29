@@ -36,6 +36,10 @@ public struct RootAdaptiveView: View {
     @State private var filterPersonId: String? = nil
     @State private var filterPlaceId: String? = nil
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
+    @State private var pushedDetailSessionId: String? = nil
+    @State private var listYtSeekTrigger: Int = 0
+    @State private var listYtPlayTrigger: Int = 0
+    @State private var listYtPauseTrigger: Int = 0
 
     public init() {}
 
@@ -159,6 +163,16 @@ public struct RootAdaptiveView: View {
                                 }
                                 .safeAreaInset(edge: .bottom) {
                                     bottomRecordDock(isSplitView: false)
+                                }
+                                .navigationDestination(item: $pushedDetailSessionId) { sessionId in
+                                    if let liveSession = store.sessions.first(where: { $0.id == sessionId }) {
+                                        SessionDetailView(
+                                            session: liveSession,
+                                            recorder: recorder,
+                                            store: store,
+                                            passkeyManager: passkeyManager
+                                        )
+                                    }
                                 }
                         }
                         .tabItem {
@@ -377,16 +391,8 @@ public struct RootAdaptiveView: View {
             } else {
                 Section {
                     ForEach(filteredSessions) { session in
-                        if isSplitView {
-                            sessionRow(session)
-                                .tag(session.id)
-                        } else {
-                            NavigationLink {
-                                SessionDetailView(session: session, recorder: recorder, store: store, passkeyManager: passkeyManager)
-                            } label: {
-                                sessionRow(session)
-                            }
-                        }
+                        sessionRow(session, isSplitView: isSplitView)
+                            .tag(session.id)
                     }
                     .onDelete { offsets in
                         for idx in offsets {
@@ -400,26 +406,287 @@ public struct RootAdaptiveView: View {
         .searchable(text: $librarySearchQuery, prompt: L("search.library"))
     }
 
-    private func sessionRow(_ session: RecordingSession) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if session.isPasskeyProtected {
-                    Image(systemName: passkeyManager.isLocked(session) ? "lock.fill" : "lock.open.fill")
-                        .font(.caption)
-                        .foregroundStyle(.tint)
+    private func activeSegment(for session: RecordingSession, at time: Double) -> TranscriptSegment? {
+        if let exact = session.transcript.first(where: { time >= $0.startTime && time <= $0.endTime + 0.35 }) {
+            return exact
+        }
+        return session.transcript.last(where: { $0.startTime <= time }) ?? session.transcript.first
+    }
+
+    private func inlineSpeakerColor(for id: String) -> Color {
+        switch id {
+        case "A": return Color(red: 0.17, green: 0.37, blue: 0.54)
+        case "B": return Color(red: 0.72, green: 0.27, blue: 0.36)
+        case "C": return Color(red: 0.16, green: 0.50, blue: 0.36)
+        case "D": return Color(red: 0.62, green: 0.41, blue: 0.14)
+        default: return Color.accentColor
+        }
+    }
+
+    private func toggleInlineListPlayback(for session: RecordingSession) {
+        if passkeyManager.isLocked(session) {
+            Task {
+                let ok = await passkeyManager.authorize(
+                    reason: "Unlock \"\(session.title)\" to listen",
+                    sessionId: session.id
+                )
+                if ok {
+                    startOrToggleInlineUnlockedPlayback(for: session)
                 }
-                Text(session.title)
-                    .font(.headline)
-                    .lineLimit(1)
-                Spacer()
-                Text(TimecodeFormatter.format(session.duration))
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
+            }
+            return
+        }
+        startOrToggleInlineUnlockedPlayback(for: session)
+    }
+
+    private func startOrToggleInlineUnlockedPlayback(for session: RecordingSession) {
+        let isSame = recorder.playingSessionId == session.id
+        if session.youtubeVideoId != nil && session.audioFileName == nil {
+            if isSame && recorder.isPlaying {
+                listYtPauseTrigger += 1
+                recorder.pausePlayback()
+            } else {
+                if !isSame {
+                    let initial = session.transcript.first?.startTime ?? 0
+                    recorder.loadSessionForPlayback(session)
+                    recorder.seek(to: initial, in: session)
+                    listYtSeekTrigger += 1
+                }
+                listYtPlayTrigger += 1
+                recorder.syncExternalPlaybackTime(recorder.playbackTime, isPlaying: true, for: session)
+            }
+        } else {
+            recorder.loadAndTogglePlay(session: session)
+        }
+    }
+
+    private func openSessionDetails(_ session: RecordingSession, isSplitView: Bool) {
+        if isSplitView {
+            store.selectedSessionId = session.id
+        } else {
+            // Pause inline YouTube embed before navigating so Details takes over playback cleanly
+            if session.youtubeVideoId != nil && recorder.playingSessionId == session.id {
+                listYtPauseTrigger += 1
+            }
+            pushedDetailSessionId = session.id
+        }
+    }
+
+    private func sessionRow(_ session: RecordingSession, isSplitView: Bool) -> some View {
+        let isActiveRow = recorder.playingSessionId == session.id
+        let isPlayingRow = isActiveRow && recorder.isPlaying
+        let isLocked = passkeyManager.isLocked(session)
+        let currentTime = isActiveRow ? recorder.playbackTime : 0
+        let activeSeg = isLocked ? nil : activeSegment(for: session, at: currentTime)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            // Top Row: [Inline 44pt Play/Pause Button] — [Title + Metadata] — [Details Chevron]
+            HStack(alignment: .center, spacing: 10) {
+                Button {
+                    toggleInlineListPlayback(for: session)
+                } label: {
+                    Image(systemName: isLocked ? "lock.fill" : (isPlayingRow ? "pause.fill" : "play.fill"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(isPlayingRow ? .white : Color.accentColor)
+                        .frame(width: 40, height: 40)
+                        .background(
+                            isPlayingRow ? Color.accentColor : Color.accentColor.opacity(0.14),
+                            in: Circle()
+                        )
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(isPlayingRow ? "Pause \(session.title)" : "Play \(session.title)")
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if session.isPasskeyProtected {
+                            Image(systemName: isLocked ? "lock.fill" : "lock.open.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.tint)
+                        }
+                        Text(session.title)
+                            .font(.headline)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(isActiveRow
+                             ? "\(TimecodeFormatter.format(currentTime)) / \(TimecodeFormatter.format(session.duration))"
+                             : TimecodeFormatter.format(session.duration))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(isActiveRow ? Color.accentColor : .secondary)
+                    }
+
+                    HStack(spacing: 6) {
+                        Text(session.createdAt, style: .date)
+                            .foregroundStyle(.secondary)
+                        if !session.speakers.isEmpty {
+                            Text("·")
+                                .foregroundStyle(.secondary)
+                            Text(session.participantSummary.conciseLabel)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        if let loc = session.location {
+                            Label(loc.placeName, systemImage: "mappin")
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .font(.caption)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    openSessionDetails(session, isSplitView: isSplitView)
+                }
+
+                if !isSplitView {
+                    Button {
+                        openSessionDetails(session, isSplitView: isSplitView)
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .frame(minWidth: 28, minHeight: 44)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Open details for \(session.title)")
+                }
             }
 
-            // Subtle Google Recorder-style acoustic activity sparkline
-            MiniActivityStripView(samples: session.activitySamples)
-                .frame(height: 14)
+            // Voice-print Waveform Strip (interactive scrubbable player when active!)
+            MiniActivityStripView(
+                samples: session.activitySamples,
+                duration: session.duration,
+                currentTime: isActiveRow ? currentTime : nil,
+                onSeek: isLocked ? nil : { target in
+                    recorder.seek(to: target, in: session)
+                    if session.youtubeVideoId != nil {
+                        listYtSeekTrigger += 1
+                    }
+                }
+            )
+            .frame(height: isActiveRow ? 34 : 16)
+
+            // Expanded Inline Player: Live CC Subtitle + Who Is Speaking (+ compact YouTube preview if YouTube session)
+            if isActiveRow && !isLocked {
+                if let vid = session.youtubeVideoId, session.audioFileName == nil {
+                    YouTubePlayerView(
+                        videoId: vid,
+                        seekTrigger: listYtSeekTrigger,
+                        seekSeconds: currentTime,
+                        playTrigger: listYtPlayTrigger,
+                        pauseTrigger: listYtPauseTrigger,
+                        onTimeUpdate: { time, playing in
+                            recorder.syncExternalPlaybackTime(time, isPlaying: playing, for: session)
+                        }
+                    )
+                    .frame(height: 124)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                // Inline CC Subtitle + Speaker Identification Pill
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        if let seg = activeSeg {
+                            if let spkId = seg.speakerId {
+                                Text(spkId)
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 18, height: 18)
+                                    .background(inlineSpeakerColor(for: spkId), in: Circle())
+                            }
+                            Text(seg.speakerLabel)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                            if let est = seg.voiceEstimate {
+                                Text(est.shortLabel)
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.white.opacity(0.68))
+                            }
+                            Spacer()
+                            Text(TimecodeFormatter.format(seg.startTime, showTenths: true))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(Color.white.opacity(0.65))
+                        } else {
+                            Label("CC", systemImage: "captions.bubble.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.white.opacity(0.75))
+                            Spacer()
+                            Text(TimecodeFormatter.format(currentTime, showTenths: true))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(Color.white.opacity(0.65))
+                        }
+                    }
+
+                    Text(activeSeg?.text ?? "No transcript yet — open Details to transcribe.")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(red: 0.08, green: 0.09, blue: 0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                // Quick inline transport: -15s, +15s, Open Details
+                HStack(spacing: 12) {
+                    Button {
+                        let t = max(0, currentTime - 15)
+                        recorder.seek(to: t, in: session)
+                        if session.youtubeVideoId != nil { listYtSeekTrigger += 1 }
+                    } label: {
+                        Label("15s", systemImage: "gobackward.15")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button {
+                        let t = min(session.duration, currentTime + 15)
+                        recorder.seek(to: t, in: session)
+                        if session.youtubeVideoId != nil { listYtSeekTrigger += 1 }
+                    } label: {
+                        Label("15s", systemImage: "goforward.15")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Spacer()
+
+                    Button {
+                        openSessionDetails(session, isSplitView: isSplitView)
+                    } label: {
+                        Label("Details", systemImage: "arrow.up.right.square")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            } else if !isLocked, let previewSeg = session.transcript.first(where: { $0.kind == .speech }) ?? session.transcript.first {
+                // Collapsed row: crisp 1-line speaker + subtitle preview so you know who spoke at a glance
+                HStack(spacing: 6) {
+                    if let spkId = previewSeg.speakerId {
+                        Text(spkId)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 16, height: 16)
+                            .background(inlineSpeakerColor(for: spkId), in: Circle())
+                    }
+                    Text("\(previewSeg.speakerLabel):")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(previewSeg.text)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    openSessionDetails(session, isSplitView: isSplitView)
+                }
+            }
 
             // Live Transcription / YouTube Scan / Model Download Progress Indicator in Recordings List
             if let prog = store.sessionProgress[session.id] {
@@ -468,25 +735,6 @@ public struct RootAdaptiveView: View {
                     }
                 }
             }
-
-            HStack(spacing: 8) {
-                Text(session.createdAt, style: .date)
-                    .foregroundStyle(.secondary)
-                if !session.speakers.isEmpty {
-                    Text("·")
-                        .foregroundStyle(.secondary)
-                    Text(session.participantSummary.conciseLabel)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                if let loc = session.location {
-                    Label(loc.placeName, systemImage: "mappin")
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .font(.caption)
         }
         .padding(.vertical, 4)
     }
@@ -1208,29 +1456,56 @@ public struct RootAdaptiveView: View {
 
 private struct MiniActivityStripView: View {
     let samples: [ActivitySample]
+    var duration: Double = 1
+    var currentTime: Double? = nil
+    var onSeek: ((Double) -> Void)? = nil
 
     var body: some View {
-        Canvas { ctx, size in
-            let count = 48
-            guard !samples.isEmpty else { return }
-            let barW = max(1.5, (size.width - CGFloat(count - 1) * 1.5) / CGFloat(count))
-            for i in 0..<count {
-                let sampleIdx = min(samples.count - 1, Int(Double(i) / Double(count) * Double(samples.count)))
-                let sample = samples[sampleIdx]
-                let h = max(2.5, size.height * CGFloat(sample.level))
-                let x = CGFloat(i) * (barW + 1.5)
-                let y = (size.height - h) / 2
-                let color: Color
-                switch sample.kind {
-                case .speech: color = Color(red: 0.84, green: 0.23, blue: 0.18).opacity(0.85)
-                case .ambientMotion: color = Color(red: 0.78, green: 0.48, blue: 0.10).opacity(0.80)
-                case .quiet: color = Color.secondary.opacity(0.28)
+        GeometryReader { geo in
+            Canvas { ctx, size in
+                let count = 52
+                guard !samples.isEmpty else { return }
+                let barW = max(1.5, (size.width - CGFloat(count - 1) * 1.5) / CGFloat(count))
+                let safeDur = max(duration, 0.1)
+                let playFrac = currentTime.map { min(1.0, max(0.0, $0 / safeDur)) }
+
+                for i in 0..<count {
+                    let frac = Double(i) / Double(count)
+                    let sampleIdx = min(samples.count - 1, Int(frac * Double(samples.count)))
+                    let sample = samples[sampleIdx]
+                    let h = max(3.0, size.height * CGFloat(sample.level))
+                    let x = CGFloat(i) * (barW + 1.5)
+                    let y = (size.height - h) / 2
+                    let isPast = playFrac.map { frac <= $0 } ?? true
+                    let color: Color
+                    switch sample.kind {
+                    case .speech: color = Color(red: 0.84, green: 0.23, blue: 0.18).opacity(isPast ? 0.92 : 0.36)
+                    case .ambientMotion: color = Color(red: 0.78, green: 0.48, blue: 0.10).opacity(isPast ? 0.86 : 0.32)
+                    case .quiet: color = Color.secondary.opacity(isPast ? 0.35 : 0.18)
+                    }
+                    ctx.fill(
+                        Path(roundedRect: CGRect(x: x, y: y, width: barW, height: h), cornerRadius: 1),
+                        with: .color(color)
+                    )
                 }
-                ctx.fill(
-                    Path(roundedRect: CGRect(x: x, y: y, width: barW, height: h), cornerRadius: 1),
-                    with: .color(color)
-                )
+
+                if let playFrac {
+                    let px = CGFloat(playFrac) * max(1, size.width - 2)
+                    ctx.fill(
+                        Path(roundedRect: CGRect(x: px, y: 0, width: 2, height: size.height), cornerRadius: 1),
+                        with: .color(Color.accentColor)
+                    )
+                }
             }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard let onSeek, currentTime != nil else { return }
+                        let ratio = min(1.0, max(0.0, value.location.x / max(1, geo.size.width)))
+                        onSeek(ratio * max(duration, 0.1))
+                    }
+            )
         }
     }
 }
