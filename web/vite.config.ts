@@ -5,10 +5,40 @@ import { defineConfig } from "vite"
 
 export default defineConfig({
   base: "./",
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      name: "revox-app-subpath-rewrite",
+      configureServer(server) {
+        server.middlewares.use((req, _res, next) => {
+          if (req.url === "/app" || req.url === "/app/") {
+            req.url = "/app/index.html"
+          }
+          next()
+        })
+      },
+      configurePreviewServer(server) {
+        server.middlewares.use((req, _res, next) => {
+          if (req.url === "/app" || req.url === "/app/") {
+            req.url = "/app/index.html"
+          }
+          next()
+        })
+      },
+    },
+  ],
   resolve: {
     alias: {
       "@": resolve(import.meta.dirname, "./src"),
+    },
+  },
+  build: {
+    rollupOptions: {
+      input: {
+        main: resolve(import.meta.dirname, "index.html"),
+        app: resolve(import.meta.dirname, "app/index.html"),
+      },
     },
   },
 })

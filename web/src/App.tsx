@@ -1138,7 +1138,11 @@ export function App() {
   const railBody = (
     <div className="rail-surface flex h-full flex-col bg-sidebar text-sidebar-foreground">
       <div className="flex items-center justify-between border-b border-sidebar-border px-4 py-4">
-        <div className="flex items-center gap-2.5">
+        <a
+          href="../"
+          className="flex items-center gap-2.5 transition-opacity hover:opacity-85"
+          title="ReVox Overview"
+        >
           <span
             className={cn(
               "size-2.5 rounded-xs",
@@ -1153,7 +1157,7 @@ export function App() {
           <h1 className="text-lg font-semibold tracking-tight text-sidebar-foreground">
             ReVox
           </h1>
-        </div>
+        </a>
         <Badge
           variant={connectionMode === "lan" ? "default" : "secondary"}
         >
@@ -1383,7 +1387,7 @@ export function App() {
 
       <div className="flex items-center justify-between border-t border-sidebar-border px-4 py-3 text-xs text-sidebar-foreground/75">
         <a
-          href="mcp.html"
+          href="../mcp.html"
           className="flex items-center gap-1.5 font-medium underline-offset-4 hover:text-sidebar-foreground hover:underline"
         >
           <CpuIcon className="size-3.5" />
@@ -1509,7 +1513,7 @@ export function App() {
               <Button
                 size="sm"
                 variant="outline"
-                render={<a href="mcp.html" />}
+                render={<a href="../mcp.html" />}
                 nativeButton={false}
                 className="hidden md:inline-flex"
               >

@@ -4,44 +4,43 @@
 [![MCP Pages: Connect](https://img.shields.io/badge/MCP%20Pages-Connect-238636?logo=github&logoColor=white)](https://yongjhih.github.io/ai-proxy/dashboard#add-url=https%3A%2F%2Fyongjhih.github.io%2Frevox%2Fmcp.html)
 [![Devcontainer](https://img.shields.io/badge/devcontainer-ready-blue.svg)](.devcontainer/README.md)
 
-**ReVox** is a Google Recorder-inspired discreet voice recorder across **iPhone, iPad, and iPhone Duo**, paired with a static **shadcn/ui Webapp Remote** and compliant **MCP Pages** (`mcp.html`) endpoint so you can review recordings, jump straight to speech or ambient-movement spikes on a visual activity timeline, search multilingual transcripts, and control capture remotely over LAN or from local AI tools via `ai-proxy`.
+**ReVox** is a Google Recorder-inspired discreet voice recorder across **iPhone, iPad, and iPhone Duo**, paired with a static **GitHub Pages showcase (`/`)**, a **shadcn/ui Webapp Remote (`/app`)**, and a compliant **MCP Pages** (`/mcp.html`) endpoint so you can review recordings, jump straight to speech or ambient-movement spikes on a pinch-to-zoom activity timeline, search multilingual transcripts, and control capture remotely over LAN or from local AI tools via `ai-proxy`.
+
+- **App Overview (GitHub Pages)**: https://yongjhih.github.io/revox/
+- **Webapp Remote Control Studio**: https://yongjhih.github.io/revox/app/
+- **MCP Pages Endpoint (14 WebMCP tools)**: https://yongjhih.github.io/revox/mcp.html
+- **Test Coverage (Covpages)**: https://yongjhih.github.io/revox/covpages/
 
 ---
 
 ## Key Capabilities
 
 ### 1. Native iOS / iPadOS / iPhone Duo App (`ios/`)
-- **Universal Adaptive Shell (`RootAdaptiveView.swift`)**:
-  - **iPhone & folded iPhone Duo**: Native `TabView` (`Record`, `Library`, `Remote`) with large titles and >=44pt touch targets.
-  - **iPad & unfolded iPhone Duo**: Native `NavigationSplitView` showing the sessions library alongside the live capture studio / synchronized timeline & transcript workspace (`UIRequiresFullScreen = false`).
-- **Discreet Dark-Screen Stealth & Background Recording (`StealthBlackoutView.swift`, `AudioRecorderEngine.swift`)**:
-  - True pure-black OLED stealth overlay (`#000000`) with hidden system chrome (`persistentSystemOverlays(.hidden)`), ultra-low-glare single indicator dot or optional **Dim Clock** disguise.
-  - Deliberate **1.5-second hold-to-unlock ring** prevents accidental stops in a pocket or on a meeting table; double-tap anywhere to drop a silent haptic bookmark.
-  - Configured with `UIBackgroundModes: ["audio"]` and `.playAndRecord` audio session interruption handling so capture continues seamlessly when the screen locks or the app enters the background.
-- **On-Device Transcription (`SpeechTranscriber.swift`)**:
-  - Uses Apple `SFSpeechRecognizer` (`zh-TW` and `en-US`) with `requiresOnDeviceRecognition = true` when supported for offline-first privacy.
-- **Visual Activity Seek Timeline (`ActivityTimelineView.swift`)**:
-  - Real-time adaptive noise-floor VAD & RMS/ZCR classifier separates **Active Speech** (vermilion), **Ambient Movement** (amber), and **Quiet Floor** (slate) on an interactive drag-to-seek timeline with **Prev/Next Spike**, **Skip Silence**, variable playback rate, and bookmark pins.
+- **Google Recorder / Voice Memos-First UX (`RootAdaptiveView.swift`)**:
+  - Opens directly to your searchable Recordings Library with inline voice-print player, live CC subtitles, relative + exact dates, compact duration (`10s` / `2m 45s`), and a single bottom thumb **Record Dock** (Language · 68pt Record · Stealth Dark-Screen).
+  - Expands automatically into dual-pane `NavigationSplitView` on iPad and unfolded iPhone Duo.
+- **Discreet Dark-Screen Stealth, Background & PiP (`StealthBlackoutView.swift`, `RecordingPiPController.swift`)**:
+  - True pure-black OLED stealth overlay (`#000000`) with hidden system chrome, double-tap haptic bookmarks, and a deliberate 1.4-second hold-to-unlock ring.
+  - Continuous background/lock-screen recording (`UIBackgroundModes: ["audio"]`), floating Picture-in-Picture (`AVPictureInPictureController`), and Lock-Screen Notification Controls.
+- **On-Device Multilingual SpeechAnalyzer & Live Contextual Self-Correction (`SpeechTranscriber.swift`, `AudioRecorderEngine.swift`)**:
+  - iOS 26+ `Speech.SpeechAnalyzer` with 20ms capture + `fastResults` low-latency live captions, 16+ languages with drag-to-reorder priority, bilingual chunk scanning, per-segment language re-scan, and a 30-second rolling ring buffer that retroactively refines earlier segments using speaker habitual languages + live conversation context.
+- **Pinch-to-Zoom Acoustic Timeline & Smart Skip Playback (`ActivityTimelineView.swift`, `SessionDetailView.swift`)**:
+  - Two-finger pinch zoom (`1.0x – 12.0x`) with dynamic `0.5s` time ticks, 3-band speech/movement/quiet separation, and **3-mode Playback Skip (`Normal` / `Skip Silence` / `Speech Only`)** available in both Recordings List and Details.
+- **People, Places, Passkey, YouTube Direct Scan & Sleep Breathing (`PeopleDirectoryView.swift`, `PlacesDirectoryView.swift`)**:
+  - Cross-recording voiceprint **People** with custom photo/icon avatars, habitual spoken languages, multi-select speaker filter chips in the sticky bottom toolbar, batch speaker/language editing, and **Restore Original Speaker**.
+  - GPS **Places** clustering, per-recording Face ID / Passkey protection, ReplayKit direct YouTube app-audio capture (never opens physical mic on saved/YouTube playback), AirPods Voice Isolation / Spatial Audio, and on-demand Snoring & Breathing-Pause scanning.
 - **Embedded LAN HTTP + WebSocket Remote Bridge (`LANRemoteServer.swift`)**:
-  - Built purely with Apple `Network.framework` (`NWListener`) advertising `_revox._tcp` via Bonjour, CORS-enabled REST API + `/ws` real-time telemetry stream, optional 4-digit `X-ReVox-Token` PIN, and QR code pairing.
+  - Built purely with Apple `Network.framework` (`NWListener`) advertising `_revox._tcp` via Bonjour with one-tap iOS Passkey pairing (no PIN needed).
 
-### 2. Impeccable shadcn/ui Webapp Remote (`web/`)
-- Built with **Vite + React + TypeScript + Tailwind CSS v4 + shadcn/ui (Base UI Nova)** following the **Lined Script Ledger** design system (documented in [DESIGN.md](./DESIGN.md)).
-- **Dual Mode**:
-  - **LAN iOS Bridge**: Connect directly to `http://<device-ip>:8421` to remotely start/stop/pause/resume recording, toggle iOS Dark-Screen Stealth mode, drop bookmarks, and browse/seek device recordings.
-  - **Standalone Zero-Backend Mode**: Runs directly on GitHub Pages with clearly labeled Sample sessions and real **Browser Web Audio Mic** recording + real-time RMS/VAD activity classification.
+### 2. GitHub Pages Showcase (`/`) & Impeccable shadcn/ui Webapp Remote (`/app`)
+- Built with **Vite Multi-Page (`/` + `/app`) + React + TypeScript + Tailwind CSS v4 + shadcn/ui (Base UI Nova)** following the **Lined Script Ledger** design system (documented in [DESIGN.md](./DESIGN.md)), with full 5-language UI i18n (`en`, `zh-TW`, `zh-CN`, `ja`, `ko`).
+- **`/` (`web/index.html`)**: Interactive product overview with live scrubbing 3-band timeline, skip-silence/speech-only preview, stealth blackout demo, and one-click `ai-proxy` MCP registration.
+- **`/app/` (`web/app/index.html`)**: Full Webapp Remote Control Studio supporting Passkey LAN iOS Bridge and standalone zero-backend browser recording.
 
 ### 3. MCP Pages Endpoint (`web/public/mcp.html`)
 - Zero-backend static **MCP Pages** endpoint with vendored WebMCP modules (`web/public/web/*.mjs`) generated by `ai-proxy vendor` and verified with `ai-proxy doctor`.
 - Strict origin security: `mcp-key` is never stored in `localStorage`, `sessionStorage`, `IndexedDB`, or cookies.
-- Exposes 7 WebMCP tools synced live to the open ReVox Webapp Remote via `BroadcastChannel` (and optional direct LAN iOS URL):
-  - `list_recordings` *(read-only)*
-  - `get_recording_details` *(read-only)*
-  - `search_transcripts` *(read-only)*
-  - `get_activity_spikes` *(read-only — returns exact timestamps of speech bursts & ambient movement spikes)*
-  - `seek_playback` *(state-changing, explicit user request)*
-  - `control_recording` *(state-changing, explicit user request — start/stop/pause/resume/toggle_stealth)*
-  - `add_bookmark` *(state-changing, explicit user request)*
+- Exposes **14 annotated WebMCP tools** synced live to `/app/` via `BroadcastChannel` (and optional direct LAN iOS URL with Passkey pairing).
 
 ---
 

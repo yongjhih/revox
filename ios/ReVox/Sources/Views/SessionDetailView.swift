@@ -656,7 +656,9 @@ public struct SessionDetailView: View {
                                 playTrigger: ytPlayTrigger,
                                 pauseTrigger: ytPauseTrigger,
                                 onTimeUpdate: { time, playing in
-                                    recorder.syncExternalPlaybackTime(time, isPlaying: playing, for: session)
+                                    if recorder.syncExternalPlaybackTime(time, isPlaying: playing, for: session) != nil {
+                                        ytSeekTrigger += 1
+                                    }
                                     // ONLY scan unscanned regions (never trigger ReplayKit/capture for already-scanned recordings!)
                                     if playing && ytAutoScanOnPlay && !isCapturingYouTube && !isTimeAlreadyScanned(time) && !isMostlyScanned {
                                         beginYouTubeScan(from: time, triggerPlay: false)
@@ -697,7 +699,76 @@ public struct SessionDetailView: View {
                     }
                 }
 
-                // Synchronized CC Subtitle Stage (shows live ASR directly while capturing YouTube, or synced CC during playback)
+                // Primary Hero: Visual Speech & Movement Seek Timeline with dedicated Scanned/Scanning Progress Track
+                ActivityTimelineView(
+                    samples: session.activitySamples,
+                    spikes: visibleSpikes,
+                    bookmarks: session.bookmarks,
+                    duration: session.duration,
+                    currentTime: isCapturingYouTube ? max(activePlaybackTime, ytCaptureStartOffset + recorder.elapsed) : activePlaybackTime,
+                    isPlaying: isCapturingYouTube || isPlayingThisSession,
+                    isLiveRecording: false,
+                    filter: $filter,
+                    skipMode: $recorder.playbackSkipMode,
+                    playbackRate: recorder.playbackRate,
+                    scannedRanges: session.youtubeVideoId != nil ? scannedRanges : [],
+                    activeScanRange: activeScanRange,
+                    onSeek: { t in
+                        let wasScanning = isCapturingYouTube
+                        if wasScanning && abs(t - (ytCaptureStartOffset + recorder.elapsed)) > 2.5 {
+                            finishYouTubeScan(pauseVideo: false)
+                        }
+                        recorder.seek(to: t, in: session)
+                        ytSeekTrigger += 1
+                        if wasScanning && ytAutoScanOnPlay && !isTimeAlreadyScanned(t) {
+                            beginYouTubeScan(from: t, triggerPlay: true)
+                        }
+                    },
+                    onTogglePlay: {
+                        if session.youtubeVideoId != nil {
+                            if isCapturingYouTube {
+                                finishYouTubeScan(pauseVideo: true)
+                                recorder.pausePlayback()
+                            } else if isPlayingThisSession {
+                                ytPauseTrigger += 1
+                                recorder.pausePlayback()
+                            } else if ytAutoScanOnPlay && !isTimeAlreadyScanned(activePlaybackTime) && !isMostlyScanned {
+                                // Unscanned YouTube region: scan directly from YouTube App Audio starting at seek position
+                                beginYouTubeScan(from: activePlaybackTime, triggerPlay: true)
+                            } else {
+                                // Already scanned / saved recording: JUST PLAY cleanly (zero mic, zero ReplayKit)!
+                                ytPlayTrigger += 1
+                            }
+                        } else {
+                            recorder.loadAndTogglePlay(session: session)
+                        }
+                    },
+                    onPrevSpike: {
+                        recorder.jumpToPreviousActivity(in: session, kindFilter: filter.activityKind)
+                        ytSeekTrigger += 1
+                    },
+                    onNextSpike: {
+                        recorder.jumpToNextActivity(in: session, kindFilter: filter.activityKind)
+                        ytSeekTrigger += 1
+                    },
+                    onCycleRate: {
+                        if let idx = rates.firstIndex(of: recorder.playbackRate) {
+                            recorder.setPlaybackRate(rates[(idx + 1) % rates.count])
+                        } else {
+                            recorder.setPlaybackRate(1.0)
+                        }
+                    },
+                    onBookmark: {
+                        let t = activePlaybackTime
+                        _ = store.addBookmark(
+                            sessionId: session.id,
+                            time: t,
+                            note: "Marked at \(TimecodeFormatter.format(t, showTenths: true))"
+                        )
+                    }
+                )
+
+                // Synchronized CC Subtitle Stage below the primary acoustic timeline
                 if isCapturingYouTube || !session.transcript.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -824,75 +895,6 @@ public struct SessionDetailView: View {
                         }
                     }
                 }
-
-                // Visual Speech & Movement Seek Timeline with dedicated Scanned/Scanning Progress Track
-                ActivityTimelineView(
-                    samples: session.activitySamples,
-                    spikes: visibleSpikes,
-                    bookmarks: session.bookmarks,
-                    duration: session.duration,
-                    currentTime: isCapturingYouTube ? max(activePlaybackTime, ytCaptureStartOffset + recorder.elapsed) : activePlaybackTime,
-                    isPlaying: isCapturingYouTube || isPlayingThisSession,
-                    isLiveRecording: false,
-                    filter: $filter,
-                    skipSilence: $recorder.skipSilenceEnabled,
-                    playbackRate: recorder.playbackRate,
-                    scannedRanges: session.youtubeVideoId != nil ? scannedRanges : [],
-                    activeScanRange: activeScanRange,
-                    onSeek: { t in
-                        let wasScanning = isCapturingYouTube
-                        if wasScanning && abs(t - (ytCaptureStartOffset + recorder.elapsed)) > 2.5 {
-                            finishYouTubeScan(pauseVideo: false)
-                        }
-                        recorder.seek(to: t, in: session)
-                        ytSeekTrigger += 1
-                        if wasScanning && ytAutoScanOnPlay && !isTimeAlreadyScanned(t) {
-                            beginYouTubeScan(from: t, triggerPlay: true)
-                        }
-                    },
-                    onTogglePlay: {
-                        if session.youtubeVideoId != nil {
-                            if isCapturingYouTube {
-                                finishYouTubeScan(pauseVideo: true)
-                                recorder.pausePlayback()
-                            } else if isPlayingThisSession {
-                                ytPauseTrigger += 1
-                                recorder.pausePlayback()
-                            } else if ytAutoScanOnPlay && !isTimeAlreadyScanned(activePlaybackTime) && !isMostlyScanned {
-                                // Unscanned YouTube region: scan directly from YouTube App Audio starting at seek position
-                                beginYouTubeScan(from: activePlaybackTime, triggerPlay: true)
-                            } else {
-                                // Already scanned / saved recording: JUST PLAY cleanly (zero mic, zero ReplayKit)!
-                                ytPlayTrigger += 1
-                            }
-                        } else {
-                            recorder.loadAndTogglePlay(session: session)
-                        }
-                    },
-                    onPrevSpike: {
-                        recorder.jumpToPreviousActivity(in: session, kindFilter: filter.activityKind)
-                        ytSeekTrigger += 1
-                    },
-                    onNextSpike: {
-                        recorder.jumpToNextActivity(in: session, kindFilter: filter.activityKind)
-                        ytSeekTrigger += 1
-                    },
-                    onCycleRate: {
-                        if let idx = rates.firstIndex(of: recorder.playbackRate) {
-                            recorder.setPlaybackRate(rates[(idx + 1) % rates.count])
-                        } else {
-                            recorder.setPlaybackRate(1.0)
-                        }
-                    },
-                    onBookmark: {
-                        let t = activePlaybackTime
-                        _ = store.addBookmark(
-                            sessionId: session.id,
-                            time: t,
-                            note: "Marked at \(TimecodeFormatter.format(t, showTenths: true))"
-                        )
-                    }
-                )
 
                 // Real-time Playback Enhancement (Voice Focus / Noise Reduction / Spatial 3D HRTF)
                 VStack(alignment: .leading, spacing: 8) {

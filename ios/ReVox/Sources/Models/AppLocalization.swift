@@ -233,6 +233,14 @@ public enum ReVoxL10n {
         }
     }
 
+    public static func playbackSkipLabel(_ mode: PlaybackSkipMode, language: AppUILanguage) -> String {
+        switch mode {
+        case .off: return text("skip.off", language: language)
+        case .skipSilence: return text("skip.silence", language: language)
+        case .speechOnly: return text("skip.speech_only", language: language)
+        }
+    }
+
     private static let table: [AppUILanguage: [String: String]] = [
         .en: [
             "tab.record": "Record",
@@ -468,6 +476,10 @@ public enum ReVoxL10n {
             "context.auto_refine": "Context & Speaker Refine",
             "context.refined_badge": "Context refined",
             "segment.restore_speaker": "Restore Original Speaker",
+            "skip.mode_label": "Playback Skip",
+            "skip.off": "Normal",
+            "skip.silence": "Skip Silence",
+            "skip.speech_only": "Speech Only",
             "filter.people": "Filter by Person",
             "filter.places": "Filter by Place",
             "filter.all": "All"
@@ -706,6 +718,10 @@ public enum ReVoxL10n {
             "context.auto_refine": "依人物習慣與上下文修正",
             "context.refined_badge": "已依上下文修正",
             "segment.restore_speaker": "還原原始講者",
+            "skip.mode_label": "播放跳過",
+            "skip.off": "正常播放",
+            "skip.silence": "跳過靜音",
+            "skip.speech_only": "僅播說話",
             "filter.people": "依人物篩選",
             "filter.places": "依地點篩選",
             "filter.all": "全部"
@@ -944,6 +960,10 @@ public enum ReVoxL10n {
             "context.auto_refine": "按人物习惯与上下文修正",
             "context.refined_badge": "已按上下文修正",
             "segment.restore_speaker": "还原原始说话人",
+            "skip.mode_label": "播放跳过",
+            "skip.off": "正常播放",
+            "skip.silence": "跳过静音",
+            "skip.speech_only": "仅播说话",
             "filter.people": "按人物筛选",
             "filter.places": "按地点筛选",
             "filter.all": "全部"
@@ -1182,6 +1202,10 @@ public enum ReVoxL10n {
             "context.auto_refine": "話者習慣と文脈で補正",
             "context.refined_badge": "文脈で補正済み",
             "segment.restore_speaker": "元の話者に戻す",
+            "skip.mode_label": "無音スキップ",
+            "skip.off": "通常再生",
+            "skip.silence": "無音スキップ",
+            "skip.speech_only": "発話のみ",
             "filter.people": "人物で絞り込む",
             "filter.places": "場所で絞り込む",
             "filter.all": "すべて"
@@ -1420,6 +1444,10 @@ public enum ReVoxL10n {
             "context.auto_refine": "화자 습관 및 문맥 보정",
             "context.refined_badge": "문맥 보정됨",
             "segment.restore_speaker": "원래 화자로 복원",
+            "skip.mode_label": "건너뛰기",
+            "skip.off": "일반 재생",
+            "skip.silence": "무음 건너뛰기",
+            "skip.speech_only": "음성만 재생",
             "filter.people": "인물별 필터",
             "filter.places": "장소별 필터",
             "filter.all": "전체"

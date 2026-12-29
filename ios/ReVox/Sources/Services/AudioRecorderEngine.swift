@@ -40,9 +40,26 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     @Published public private(set) var isPlaying: Bool = false
     @Published public var playbackTime: Double = 0
     @Published public var playbackRate: Float = 1.0
-    @Published public var skipSilenceEnabled: Bool = false
+    @Published public var playbackSkipMode: PlaybackSkipMode = .off {
+        didSet {
+            let enabled = playbackSkipMode != .off
+            if skipSilenceEnabled != enabled {
+                skipSilenceEnabled = enabled
+            }
+        }
+    }
+    @Published public var skipSilenceEnabled: Bool = false {
+        didSet {
+            if skipSilenceEnabled && playbackSkipMode == .off {
+                playbackSkipMode = .skipSilence
+            } else if !skipSilenceEnabled && playbackSkipMode != .off {
+                playbackSkipMode = .off
+            }
+        }
+    }
     @Published public var playbackEnhancement: PlaybackEnhancementMode = .original
     @Published public private(set) var playingSessionId: String?
+    private var lastExternalSkipAt: Date = .distantPast
 
     private let audioEngine = AVAudioEngine()
     private var audioFile: AVAudioFile?
@@ -322,13 +339,25 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
             buf.endTimeSeconds = 0
         }
 
-        let granted = await requestMicPermission()
-        _ = await transcriber.requestAuthorization()
-        transcriber.configureRecognizer(
-            localeIdentifier: localeIdentifier,
-            autoDetect: autoDetectLanguage,
-            candidateLocales: candidateLocales
-        )
+        let isSimulatorDemo: Bool
+        #if targetEnvironment(simulator) && DEBUG
+        isSimulatorDemo = ProcessInfo.processInfo.arguments.contains("-revoxDemoScreen")
+        #else
+        isSimulatorDemo = false
+        #endif
+
+        let granted: Bool
+        if isSimulatorDemo {
+            granted = false
+        } else {
+            granted = await requestMicPermission()
+            _ = await transcriber.requestAuthorization()
+            transcriber.configureRecognizer(
+                localeIdentifier: localeIdentifier,
+                autoDetect: autoDetectLanguage,
+                candidateLocales: candidateLocales
+            )
+        }
 
         let sessionTitle = (title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? Self.defaultTitle()
@@ -770,7 +799,9 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     }
 
     /// Synchronizes ReVox's timeline & CC playhead from an external player (e.g. embedded YouTube WKWebView).
-    public func syncExternalPlaybackTime(_ time: Double, isPlaying externalPlaying: Bool, for session: RecordingSession) {
+    /// Returns a seek target timestamp if `playbackSkipMode` determines we should jump over a silent/non-speech gap.
+    @discardableResult
+    public func syncExternalPlaybackTime(_ time: Double, isPlaying externalPlaying: Bool, for session: RecordingSession) -> Double? {
         if playingSessionId != session.id {
             currentPlaybackSession = session
             playingSessionId = session.id
@@ -782,6 +813,19 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         if isPlaying != externalPlaying && playbackNode == nil && audioPlayerFallback == nil {
             isPlaying = externalPlaying
         }
+
+        guard externalPlaying, playbackSkipMode != .off else { return nil }
+        guard Date().timeIntervalSince(lastExternalSkipAt) >= 1.1 else { return nil }
+        if let jumpTarget = PlaybackSkipPlanner.nextJumpTarget(
+            currentTime: clamped,
+            session: session,
+            mode: playbackSkipMode
+        ), jumpTarget < session.duration - 0.25 {
+            lastExternalSkipAt = Date()
+            playbackTime = jumpTarget
+            return jumpTarget
+        }
+        return nil
     }
 
     public func seek(to time: Double, in session: RecordingSession) {
@@ -1052,17 +1096,18 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
                     self.updateSpatialSpeakerPosition(for: self.currentSpeakerAtPlayback())
                 }
 
-                if self.skipSilenceEnabled {
-                    if let currentSample = self.sample(at: self.playbackTime, in: session),
-                       currentSample.kind == .quiet,
-                       let nextActive = session.activitySpikes.first(where: { $0.startTime > self.playbackTime + 0.25 }),
-                       (nextActive.startTime - self.playbackTime) > 1.2 {
-                        let jumpTarget = max(0, nextActive.startTime - 0.15)
-                        self.playbackTime = jumpTarget
-                        self.audioPlayerFallback?.currentTime = jumpTarget
-                        if self.playbackNode != nil {
-                            self.schedulePlaybackSegment(from: jumpTarget)
-                        }
+                if self.playbackSkipMode != .off,
+                   let jumpTarget = PlaybackSkipPlanner.nextJumpTarget(
+                       currentTime: self.playbackTime,
+                       session: session,
+                       mode: self.playbackSkipMode
+                   ) {
+                    self.playbackTime = jumpTarget
+                    self.audioPlayerFallback?.currentTime = jumpTarget
+                    if jumpTarget >= session.duration - 0.05 {
+                        self.pausePlayback()
+                    } else if self.playbackNode != nil {
+                        self.schedulePlaybackSegment(from: jumpTarget)
                     }
                 }
 

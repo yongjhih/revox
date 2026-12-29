@@ -46,6 +46,93 @@ public enum AudioCaptureMode: String, Codable, CaseIterable, Sendable {
     }
 }
 
+public enum PlaybackSkipMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case off
+    case skipSilence
+    case speechOnly
+
+    public var id: String { rawValue }
+
+    public var next: PlaybackSkipMode {
+        switch self {
+        case .off: return .skipSilence
+        case .skipSilence: return .speechOnly
+        case .speechOnly: return .off
+        }
+    }
+}
+
+/// Pure, testable jump planner for skipping silence (`.quiet`) or all non-speech gaps (`.quiet` + `.ambientMotion`)
+/// during both local audio playback and external YouTube playback.
+public enum PlaybackSkipPlanner {
+    public static func activeSpans(for session: RecordingSession, mode: PlaybackSkipMode) -> [ClosedRange<Double>] {
+        guard mode != .off else { return [] }
+        var raw: [ClosedRange<Double>] = []
+
+        for spike in session.activitySpikes {
+            if mode == .speechOnly && spike.kind != .speech { continue }
+            if spike.kind == .quiet { continue }
+            let s = max(0, spike.startTime)
+            let e = max(s + 0.3, min(session.duration, spike.endTime))
+            raw.append(s...e)
+        }
+
+        for seg in session.transcript {
+            if mode == .speechOnly && seg.kind != .speech { continue }
+            if seg.kind == .quiet { continue }
+            let s = max(0, seg.startTime)
+            let e = max(s + 0.3, min(session.duration, seg.endTime))
+            raw.append(s...e)
+        }
+
+        guard !raw.isEmpty else { return [] }
+        let sorted = raw.sorted { $0.lowerBound < $1.lowerBound }
+        var merged: [ClosedRange<Double>] = [sorted[0]]
+        for r in sorted.dropFirst() {
+            let last = merged[merged.count - 1]
+            if r.lowerBound <= last.upperBound + 0.45 {
+                merged[merged.count - 1] = last.lowerBound...max(last.upperBound, r.upperBound)
+            } else {
+                merged.append(r)
+            }
+        }
+        return merged
+    }
+
+    /// Returns a seek target timestamp if `currentTime` sits inside a skippable gap under `mode`,
+    /// or `nil` when `currentTime` is inside active speech/sound (or `mode == .off`).
+    public static func nextJumpTarget(
+        currentTime: Double,
+        session: RecordingSession,
+        mode: PlaybackSkipMode
+    ) -> Double? {
+        guard mode != .off else { return nil }
+        let spans = activeSpans(for: session, mode: mode)
+        guard !spans.isEmpty else { return nil }
+
+        let leadPad = 0.18
+        let tailPad = 0.25
+        for span in spans {
+            if currentTime >= span.lowerBound - leadPad && currentTime <= span.upperBound + tailPad {
+                return nil
+            }
+        }
+
+        if let nextSpan = spans.first(where: { $0.lowerBound > currentTime + 0.20 }) {
+            let target = max(0, nextSpan.lowerBound - 0.15)
+            if target - currentTime >= 0.70 {
+                return target
+            }
+            return nil
+        }
+
+        if session.duration - currentTime >= 1.0 {
+            return session.duration
+        }
+        return nil
+    }
+}
+
 public enum PlaybackEnhancementMode: String, Codable, CaseIterable, Sendable {
     case original = "original"
     case voiceFocus = "voice_focus"

@@ -28,6 +28,7 @@ public struct RootAdaptiveView: View {
     @AppStorage("revox.customPriorityLocales") private var customPriorityLocalesRaw: String = ""
 
     @State private var librarySearchQuery: String = ""
+    @State private var activeTabIndex: Int = 0
     @State private var selectedAlbumSegment: Int = 0 // 0 = People, 1 = Places
     @State private var showSettingsSheetInSplit: Bool = false
     @State private var showAlbumsSheetInSplit: Bool = false
@@ -179,7 +180,7 @@ public struct RootAdaptiveView: View {
                     }
                 } else {
                     // iPhone & folded iPhone Duo — clean 3-tab Apple Voice Memos / Google Recorder architecture
-                    TabView {
+                    TabView(selection: $activeTabIndex) {
                         NavigationStack {
                             recordingsHomeList(isSplitView: false)
                                 .navigationTitle("ReVox")
@@ -205,6 +206,7 @@ public struct RootAdaptiveView: View {
                         .tabItem {
                             Label(L("tab.library"), systemImage: "waveform")
                         }
+                        .tag(0)
 
                         NavigationStack {
                             albumsContainerView
@@ -212,6 +214,7 @@ public struct RootAdaptiveView: View {
                         .tabItem {
                             Label(L("tab.albums"), systemImage: "person.2.crop.square.stack")
                         }
+                        .tag(1)
 
                         NavigationStack {
                             settingsContainerView
@@ -219,6 +222,7 @@ public struct RootAdaptiveView: View {
                         .tabItem {
                             Label(L("tab.settings"), systemImage: "gearshape")
                         }
+                        .tag(2)
                     }
                 }
             }
@@ -318,7 +322,10 @@ public struct RootAdaptiveView: View {
         }
         .onAppear {
             wireBridge()
-            bgNotifications.requestPermissionIfNeeded()
+            let isDemoLaunch = ProcessInfo.processInfo.arguments.contains("-revoxDemoScreen")
+            if !isDemoLaunch {
+                bgNotifications.requestPermissionIfNeeded()
+            }
             if !server.isRunning {
                 server.start(port: 8421)
             }
@@ -334,6 +341,11 @@ public struct RootAdaptiveView: View {
             Task {
                 await SpeechTranscriber.prepareAssets(for: priorityLocales)
             }
+        }
+        .task {
+            #if DEBUG
+            await runDemoLaunchModeIfRequested()
+            #endif
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -737,7 +749,9 @@ public struct RootAdaptiveView: View {
                         playTrigger: listYtPlayTrigger,
                         pauseTrigger: listYtPauseTrigger,
                         onTimeUpdate: { time, playing in
-                            recorder.syncExternalPlaybackTime(time, isPlaying: playing, for: session)
+                            if recorder.syncExternalPlaybackTime(time, isPlaying: playing, for: session) != nil {
+                                listYtSeekTrigger += 1
+                            }
                         }
                     )
                     .frame(height: 124)
@@ -786,14 +800,14 @@ public struct RootAdaptiveView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(red: 0.08, green: 0.09, blue: 0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                // Quick inline transport: -15s, +15s, Open Details
-                HStack(spacing: 12) {
+                // Quick inline transport: -15s, +15s, Playback Skip Mode (Off / Skip Silence / Speech Only), Details
+                HStack(spacing: 8) {
                     Button {
                         let t = max(0, currentTime - 15)
                         recorder.seek(to: t, in: session)
                         if session.youtubeVideoId != nil { listYtSeekTrigger += 1 }
                     } label: {
-                        Label("15s", systemImage: "gobackward.15")
+                        Image(systemName: "gobackward.15")
                             .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.bordered)
@@ -804,13 +818,44 @@ public struct RootAdaptiveView: View {
                         recorder.seek(to: t, in: session)
                         if session.youtubeVideoId != nil { listYtSeekTrigger += 1 }
                     } label: {
-                        Label("15s", systemImage: "goforward.15")
+                        Image(systemName: "goforward.15")
                             .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
 
-                    Spacer()
+                    Menu {
+                        ForEach(PlaybackSkipMode.allCases) { mode in
+                            Button {
+                                recorder.playbackSkipMode = mode
+                            } label: {
+                                let label = ReVoxL10n.playbackSkipLabel(mode, language: uiLanguage)
+                                if recorder.playbackSkipMode == mode {
+                                    Label(label, systemImage: "checkmark")
+                                } else {
+                                    Text(label)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: recorder.playbackSkipMode == .off ? "forward.end.alt" : "forward.end.alt.fill")
+                                .font(.caption2)
+                            Text(ReVoxL10n.playbackSkipLabel(recorder.playbackSkipMode, language: uiLanguage))
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(
+                            recorder.playbackSkipMode == .off ? Color(.secondarySystemFill) : Color.accentColor.opacity(0.18),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(recorder.playbackSkipMode == .off ? .secondary : Color.accentColor)
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer(minLength: 4)
 
                     Button {
                         openSessionDetails(session, isSplitView: isSplitView)
@@ -822,14 +867,12 @@ public struct RootAdaptiveView: View {
                     .controlSize(.small)
                 }
             } else if !isLocked, let previewSeg = session.transcript.first(where: { $0.kind == .speech }) ?? session.transcript.first {
-                // Collapsed row: crisp 1-line speaker + subtitle preview so you know who spoke at a glance
+                // Collapsed row: crisp 1-line speaker avatar + subtitle preview so you know who spoke at a glance
                 HStack(spacing: 6) {
-                    if let spkId = previewSeg.speakerId {
-                        Text(spkId)
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 16, height: 16)
-                            .background(inlineSpeakerColor(for: spkId), in: Circle())
+                    if let spk = session.speakers.first(where: { $0.id == previewSeg.speakerId }) {
+                        SpeakerAvatarView(speaker: spk, size: 16)
+                    } else if let spkId = previewSeg.speakerId {
+                        SpeakerAvatarView(fallbackText: spkId, tintColor: inlineSpeakerColor(for: spkId), size: 16)
                     }
                     Text("\(previewSeg.speakerLabel):")
                         .font(.caption2.weight(.semibold))
@@ -1641,6 +1684,77 @@ public struct RootAdaptiveView: View {
             return store.addBookmark(sessionId: sid, time: time, note: note)
         }
     }
+
+    #if DEBUG
+    @MainActor
+    private func runDemoLaunchModeIfRequested() async {
+        let args = ProcessInfo.processInfo.arguments
+        if let langIdx = args.firstIndex(of: "-revoxDemoLang"), langIdx + 1 < args.count {
+            uiLanguageRaw = args[langIdx + 1]
+        }
+        guard let modeIdx = args.firstIndex(of: "-revoxDemoScreen"), modeIdx + 1 < args.count else {
+            return
+        }
+        let mode = args[modeIdx + 1]
+        try? await Task.sleep(nanoseconds: 700_000_000)
+
+        let richSession = store.sessions.first(where: { !$0.isPasskeyProtected && !$0.transcript.isEmpty && !$0.speakers.isEmpty }) ?? store.sessions.first
+        switch mode {
+        case "library":
+            activeTabIndex = 0
+            if let s = richSession {
+                recorder.playbackSkipMode = .speechOnly
+                recorder.seek(to: 14.5, in: s)
+            }
+        case "details":
+            activeTabIndex = 0
+            if let s = richSession {
+                store.selectedSessionId = s.id
+                recorder.playbackSkipMode = .speechOnly
+                recorder.seek(to: 24.0, in: s)
+                pushedDetailSessionId = s.id
+            }
+        case "live":
+            await startRecordingWithLocation(title: "Product Review")
+            isLiveStudioSheetPresented = true
+        case "stealth":
+            await startRecordingWithLocation(title: "Stealth Note")
+            stealthFaceMode = .standbyClock
+            isStealthPresented = true
+        case "people":
+            activeTabIndex = 1
+            selectedAlbumSegment = 0
+        case "tour":
+            // Real live in-app walkthrough for Simulator screen recording (~15s)
+            activeTabIndex = 0
+            if let s = richSession {
+                recorder.playbackSkipMode = .speechOnly
+                recorder.seek(to: 12.0, in: s)
+                recorder.loadAndTogglePlay(session: s)
+            }
+            try? await Task.sleep(nanoseconds: 3_200_000_000)
+            if let s = richSession {
+                store.selectedSessionId = s.id
+                pushedDetailSessionId = s.id
+            }
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            recorder.pausePlayback()
+            pushedDetailSessionId = nil
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            await startRecordingWithLocation(title: "Live Studio Demo")
+            isLiveStudioSheetPresented = true
+            try? await Task.sleep(nanoseconds: 3_600_000_000)
+            stealthFaceMode = .standbyClock
+            isStealthPresented = true
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            isStealthPresented = false
+            isLiveStudioSheetPresented = false
+            _ = recorder.stopRecording()
+        default:
+            break
+        }
+    }
+    #endif
 }
 
 // MARK: - Subtle Google Recorder-Style Row Sparkline & Live Waveform Views

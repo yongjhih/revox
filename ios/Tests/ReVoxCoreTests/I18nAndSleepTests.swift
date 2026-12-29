@@ -354,5 +354,41 @@ final class I18nAndSleepTests: XCTestCase {
         seg.speakerId = "B"
         seg.speakerLabel = "Speaker B"
         XCTAssertTrue(seg.canRestoreOriginalSpeaker)
+
+        // Verify PlaybackSkipPlanner: .off vs .skipSilence (keeps movement) vs .speechOnly (skips movement & quiet)
+        var samples: [ActivitySample] = []
+        for i in 0..<60 {
+            let t = Double(i) * 0.5 // 0...30s
+            let kind: ActivityKind
+            if t >= 2.0 && t <= 5.0 { kind = .speech }
+            else if t >= 10.0 && t <= 13.0 { kind = .ambientMotion }
+            else if t >= 20.0 && t <= 24.0 { kind = .speech }
+            else { kind = .quiet }
+            samples.append(ActivitySample(id: i, time: t, rmsDb: kind == .quiet ? -56 : -22, peakDb: -18, level: kind == .quiet ? 0.05 : 0.7, kind: kind))
+        }
+        let skipSession = RecordingSession(
+            id: "s-skip-test",
+            title: "Skip Test",
+            duration: 30.0,
+            activitySamples: samples,
+            transcript: [
+                TranscriptSegment(startTime: 2.0, endTime: 5.0, text: "First spoken part", kind: .speech),
+                TranscriptSegment(startTime: 20.0, endTime: 24.0, text: "Second spoken part", kind: .speech)
+            ]
+        )
+        // Normal mode never jumps
+        XCTAssertNil(PlaybackSkipPlanner.nextJumpTarget(currentTime: 6.5, session: skipSession, mode: .off))
+        // Inside speech never jumps
+        XCTAssertNil(PlaybackSkipPlanner.nextJumpTarget(currentTime: 3.0, session: skipSession, mode: .speechOnly))
+        // Skip Silence at 6.5s jumps to ambient movement at ~10.0s
+        let silenceJump = PlaybackSkipPlanner.nextJumpTarget(currentTime: 6.5, session: skipSession, mode: .skipSilence)
+        XCTAssertNotNil(silenceJump)
+        XCTAssertEqual(silenceJump ?? 0, 9.85, accuracy: 0.35)
+        // Speech Only at 6.5s skips right past BOTH quiet AND ambient movement straight to second speech at ~20.0s!
+        let speechJump = PlaybackSkipPlanner.nextJumpTarget(currentTime: 6.5, session: skipSession, mode: .speechOnly)
+        XCTAssertNotNil(speechJump)
+        XCTAssertEqual(speechJump ?? 0, 19.85, accuracy: 0.35)
+        // Trailing silence after last speech (at 26.0s) jumps cleanly to end (30.0s)
+        XCTAssertEqual(PlaybackSkipPlanner.nextJumpTarget(currentTime: 26.0, session: skipSession, mode: .speechOnly), 30.0)
     }
 }

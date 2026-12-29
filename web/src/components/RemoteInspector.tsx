@@ -817,7 +817,7 @@ export function RemoteInspector({
                   <Button
                     size="sm"
                     variant="outline"
-                    render={<a href="mcp.html" />}
+                    render={<a href="../mcp.html" />}
                     nativeButton={false}
                   >
                     <ExternalLinkIcon data-icon="inline-start" />

@@ -25,7 +25,7 @@ public struct ActivityTimelineView: View {
     let isPlaying: Bool
     let isLiveRecording: Bool
     @Binding var filter: TimelineActivityFilter
-    @Binding var skipSilence: Bool
+    @Binding var skipMode: PlaybackSkipMode
     let playbackRate: Float
     var scannedRanges: [ClosedRange<Double>] = []
     var activeScanRange: ClosedRange<Double>? = nil
@@ -442,16 +442,18 @@ public struct ActivityTimelineView: View {
                     .accessibilityLabel(L("record.bookmark"))
                 }
 
-                HStack {
-                    Toggle(L("timeline.skip_silence"), isOn: $skipSilence)
-                        .font(.subheadline)
-
-                    Spacer()
+                HStack(spacing: 10) {
+                    Picker(L("skip.mode_label"), selection: $skipMode) {
+                        ForEach(PlaybackSkipMode.allCases) { mode in
+                            Text(ReVoxL10n.playbackSkipLabel(mode, language: uiLanguage)).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
 
                     Button(action: onCycleRate) {
                         Text(String(format: "%.2gx", playbackRate))
                             .font(.subheadline.monospacedDigit().weight(.medium))
-                            .frame(minWidth: 48, minHeight: 36)
+                            .frame(minWidth: 48, minHeight: 34)
                     }
                     .buttonStyle(.bordered)
                     .accessibilityLabel("Change playback speed")
