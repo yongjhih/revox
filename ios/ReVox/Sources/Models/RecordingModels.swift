@@ -225,6 +225,7 @@ public struct TranscriptSegment: Codable, Identifiable, Hashable, Sendable {
     public var pitchHz: Double?
     public var kind: ActivityKind
     public var isBookmarked: Bool
+    public var localeIdentifier: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -238,7 +239,8 @@ public struct TranscriptSegment: Codable, Identifiable, Hashable, Sendable {
         voiceEstimate: VoiceGenderEstimate? = nil,
         pitchHz: Double? = nil,
         kind: ActivityKind = .speech,
-        isBookmarked: Bool = false
+        isBookmarked: Bool = false,
+        localeIdentifier: String? = nil
     ) {
         self.id = id
         self.startTime = startTime
@@ -252,6 +254,7 @@ public struct TranscriptSegment: Codable, Identifiable, Hashable, Sendable {
         self.pitchHz = pitchHz
         self.kind = kind
         self.isBookmarked = isBookmarked
+        self.localeIdentifier = localeIdentifier
     }
 }
 

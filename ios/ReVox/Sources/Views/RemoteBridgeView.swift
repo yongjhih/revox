@@ -29,15 +29,15 @@ public struct RemoteBridgeView: View {
     public var body: some View {
         Form {
             Section(L("record.audio_mode")) {
-                Picker("Capture Mode", selection: $recorder.captureMode) {
+                Picker(L("settings.capture_mode"), selection: $recorder.captureMode) {
                     ForEach(AudioCaptureMode.allCases, id: \.self) { mode in
-                        Text(mode.title).tag(mode)
+                        Text(ReVoxL10n.audioModeLabel(mode, language: uiLanguage)).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
                 .disabled(recorder.isRecording)
 
-                LabeledContent("Active Input") {
+                LabeledContent(L("settings.active_input")) {
                     Text(recorder.activeInputRouteName)
                         .foregroundStyle(.secondary)
                 }
@@ -45,7 +45,7 @@ public struct RemoteBridgeView: View {
                 Button {
                     recorder.openSystemMicrophoneModePicker()
                 } label: {
-                    LabeledContent("AirPods / System Mic Mode") {
+                    LabeledContent(L("settings.airpods_mic")) {
                         Label(recorder.systemMicrophoneModeLabel, systemImage: "airpodspro")
                             .font(.subheadline.weight(.medium))
                     }
@@ -54,7 +54,7 @@ public struct RemoteBridgeView: View {
                 Toggle(L("record.tag_location"), isOn: $locationService.isGeotaggingEnabled)
             }
 
-            Section("Language & Speech") {
+            Section(L("settings.lang_speech")) {
                 Picker(L("record.ui_lang"), selection: $uiLanguageRaw) {
                     ForEach(AppUILanguage.allCases) { lang in
                         Text(lang.displayName).tag(lang.rawValue)
@@ -69,9 +69,9 @@ public struct RemoteBridgeView: View {
             }
 
             Section(L("pip.title")) {
-                Picker("Dark-Screen Face", selection: $stealthFaceMode) {
+                Picker(L("settings.dark_face"), selection: $stealthFaceMode) {
                     ForEach(StealthFaceMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
+                        Text(mode == .pureBlack ? L("stealth.pure_black") : L("stealth.dim_clock")).tag(mode)
                     }
                 }
 
@@ -85,8 +85,8 @@ public struct RemoteBridgeView: View {
                     }
             }
 
-            Section("LAN Remote & Webapp Bridge") {
-                Toggle("Enable LAN Server (_revox._tcp)", isOn: Binding(
+            Section(L("settings.lan_bridge")) {
+                Toggle(L("settings.enable_lan"), isOn: Binding(
                     get: { server.isRunning },
                     set: { enabled in
                         if enabled {
@@ -97,19 +97,19 @@ public struct RemoteBridgeView: View {
                     }
                 ))
 
-                LabeledContent("Endpoint URL") {
+                LabeledContent(L("settings.endpoint")) {
                     Text(server.endpointURLString)
                         .font(.footnote.monospaced())
                         .textSelection(.enabled)
                 }
 
-                LabeledContent("Live Remotes") {
-                    Text("\(server.connectedWebSocketCount) connected")
+                LabeledContent(L("settings.live_remotes")) {
+                    Text("\(server.connectedWebSocketCount) \(L("settings.connected"))")
                         .monospacedDigit()
                         .foregroundStyle(server.connectedWebSocketCount > 0 ? .green : .secondary)
                 }
 
-                LabeledContent("Status") {
+                LabeledContent(L("settings.status")) {
                     Text(server.lastEvent)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -119,12 +119,12 @@ public struct RemoteBridgeView: View {
                 Button {
                     UIPasteboard.general.string = server.endpointURLString
                 } label: {
-                    Label("Copy LAN URL for Webapp Remote", systemImage: "doc.on.doc")
+                    Label(L("settings.copy_lan"), systemImage: "doc.on.doc")
                 }
             }
 
             if server.isRunning, let qr = makeQRImage(from: server.endpointURLString) {
-                Section("Scan from Desktop Webapp") {
+                Section(L("settings.scan_qr")) {
                     HStack {
                         Spacer()
                         Image(uiImage: qr)
@@ -139,38 +139,38 @@ public struct RemoteBridgeView: View {
                 }
             }
 
-            Section("Pairing Security") {
-                Toggle("Require Passkey Approval (No PIN Needed)", isOn: $server.requirePasskeyApproval)
-                Text("When a Webapp Remote connects, approve it with Face ID / Touch ID / Passkey instead of typing a PIN.")
+            Section(L("settings.pairing_security")) {
+                Toggle(L("settings.passkey_approval"), isOn: $server.requirePasskeyApproval)
+                Text(L("settings.passkey_approval_desc"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
                 if server.pairedRemoteCount > 0 {
-                    LabeledContent("Authorized Remotes") {
-                        Text("\(server.pairedRemoteCount) active")
+                    LabeledContent(L("settings.authorized_remotes")) {
+                        Text("\(server.pairedRemoteCount)")
                             .monospacedDigit()
                             .foregroundStyle(.green)
                     }
-                    Button("Revoke Paired Remotes", role: .destructive) {
+                    Button(L("settings.revoke_remotes"), role: .destructive) {
                         server.revokePairedRemotes()
                     }
                 }
 
-                Toggle("Allow Optional 4-Digit PIN Fallback", isOn: $server.requirePin)
+                Toggle(L("settings.pin_fallback"), isOn: $server.requirePin)
                 if server.requirePin {
-                    LabeledContent("Optional PIN") {
+                    LabeledContent(L("settings.optional_pin")) {
                         Text(server.pairingPin)
                             .font(.headline.monospacedDigit())
                     }
-                    Button("Rotate Optional PIN") {
+                    Button(L("settings.rotate_pin")) {
                         server.pairingPin = String(format: "%04d", Int.random(in: 1000...9999))
                     }
                 }
             }
 
-            Section("MCP Pages Integration") {
+            Section(L("settings.mcp_integration")) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Control ReVox from Claude Code or Antigravity via MCP Pages:")
+                    Text(L("settings.mcp_desc"))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Text("npx ai-proxy add https://yongjhih.github.io/revox/mcp.html --name revox")

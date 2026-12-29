@@ -20,7 +20,11 @@ public struct StealthBlackoutView: View {
     let onDoubleTapBookmark: () -> Void
     let onUnlock: () -> Void
 
+    @AppStorage("revox.uiLanguage") private var uiLanguageRaw: String = AppUILanguage.auto.rawValue
     @State private var holdProgress: CGFloat = 0
+
+    private var uiLanguage: AppUILanguage { AppUILanguage(rawValue: uiLanguageRaw) ?? .auto }
+    private func L(_ key: String) -> String { ReVoxL10n.text(key, language: uiLanguage) }
     @State private var isHoldingUnlock: Bool = false
     @State private var holdTimer: Timer?
     @State private var lastBookmarkFlash: Bool = false
@@ -68,7 +72,7 @@ public struct StealthBlackoutView: View {
                         .fill(indicatorColor)
                         .frame(width: 7, height: 7)
                     if isHoldingUnlock || lastBookmarkFlash {
-                        Text(lastBookmarkFlash ? "Marked · \(bookmarkCount)" : TimecodeFormatter.format(elapsed))
+                        Text(lastBookmarkFlash ? "\(L("stealth.marked")) · \(bookmarkCount)" : TimecodeFormatter.format(elapsed))
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(Color.white.opacity(0.32))
                     }
@@ -105,9 +109,9 @@ public struct StealthBlackoutView: View {
                                 cancelHoldToUnlock()
                             }
                     )
-                    .accessibilityLabel("Hold for 1.5 seconds to exit dark screen")
+                    .accessibilityLabel(L("stealth.keep_holding"))
 
-                    Text(isHoldingUnlock ? "Keep holding to exit dark screen" : "Hold lock to exit · Double-tap to bookmark")
+                    Text(isHoldingUnlock ? L("stealth.keep_holding") : L("stealth.hold_hint"))
                         .font(.caption2)
                         .foregroundStyle(Color.white.opacity(0.16))
                 }

@@ -18,6 +18,9 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     @Published public private(set) var liveSpeakers: [SpeakerProfile] = []
     @Published public private(set) var liveSamples: [ActivitySample] = []
     @Published public private(set) var liveSegments: [TranscriptSegment] = []
+    /// Directly published on AudioRecorderEngine so every single interim word from SpeechAnalyzer
+    /// triggers an instant SwiftUI render (eliminating the 200ms timer lag from nested ObservableObject!).
+    @Published public private(set) var livePartialTranscript: String = ""
     @Published public private(set) var liveBookmarks: [BookmarkMarker] = []
     @Published public var sleepMonitorEnabled: Bool = false
     @Published public private(set) var liveSnoreCount: Int = 0
@@ -81,12 +84,23 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     private let appAudioFileLock = OSAllocatedUnfairLock<AudioFileBox>(initialState: AudioFileBox())
     private let diarizer = VoiceDiarizer()
     private var micModeTimer: Timer?
+    private var cancellables: Set<AnyCancellable> = []
 
     public let transcriber = SpeechTranscriber()
     public var onTelemetryTick: (() -> Void)?
 
     public override init() {
         super.init()
+        transcriber.$livePartialText
+            .removeDuplicates()
+            .sink { [weak self] text in
+                guard let self else { return }
+                self.livePartialTranscript = text
+                if self.isRecording {
+                    self.onTelemetryTick?()
+                }
+            }
+            .store(in: &cancellables)
         transcriber.currentElapsedProvider = { [weak self] in
             self?.elapsed ?? 0
         }
@@ -1088,6 +1102,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
             configureStereoPolarPatternIfAvailable(on: session)
         }
 
+        try? session.setPreferredIOBufferDuration(0.02)
         try session.setActive(true, options: .notifyOthersOnDeactivation)
     }
 

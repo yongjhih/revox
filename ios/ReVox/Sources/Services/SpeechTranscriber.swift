@@ -256,7 +256,7 @@ public final class SpeechTranscriber: ObservableObject {
             let module = Speech.SpeechTranscriber(
                 locale: resolvedLocale,
                 transcriptionOptions: [],
-                reportingOptions: [.volatileResults],
+                reportingOptions: [.volatileResults, .fastResults],
                 attributeOptions: [.audioTimeRange, .transcriptionConfidence]
             )
 
@@ -278,9 +278,14 @@ public final class SpeechTranscriber: ObservableObject {
                 continuation.finish()
             }
 
-            let analyzer = Speech.SpeechAnalyzer(modules: [module])
+            let options = Speech.SpeechAnalyzer.Options(
+                priority: .userInitiated,
+                modelRetention: .whileInUse
+            )
+            let analyzer = Speech.SpeechAnalyzer(modules: [module], options: options)
 
             do {
+                try? await analyzer.prepareToAnalyze(in: targetFormat)
                 try await analyzer.start(inputSequence: inputStream)
 
                 for try await result in module.results {
@@ -623,6 +628,173 @@ public final class SpeechTranscriber: ObservableObject {
         return res.segments
     }
 
+    /// Re-transcribes a single transcript segment's audio window `[startTime, endTime]` in a user-chosen language.
+    public static func transcribeSegmentSlice(
+        url: URL,
+        startTime: Double,
+        endTime: Double,
+        localeIdentifier: String
+    ) async -> String? {
+        let paddedStart = max(0, startTime - 0.35)
+        let paddedDuration = max(1.0, (endTime - startTime) + 0.70)
+        guard let sliceURL = extractAudioWindow(from: url, startSeconds: paddedStart, durationSeconds: paddedDuration) else {
+            return nil
+        }
+        defer { try? FileManager.default.removeItem(at: sliceURL) }
+        let res = await transcribeSingleLocale(
+            url: sliceURL,
+            localeIdentifier: localeIdentifier,
+            activitySamples: [],
+            speakers: []
+        )
+        let combined = res.segments.map(\.text).joined(separator: localeIdentifier.lowercased().hasPrefix("zh") || localeIdentifier.lowercased().hasPrefix("ja") ? "" : " ")
+        let cleaned = SpeechTranscriptScorer.normalizeText(combined, localeIdentifier: localeIdentifier)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    /// Full-file transcription supporting:
+    /// - Single explicit language (`selectedLocales.count == 1`)
+    /// - Multi-language best-match detection among the user's chosen locales (`bilingualChunkScan == false`)
+    /// - Bilingual / mixed-language per-window scan (`bilingualChunkScan == true`), scoring each ~22s chunk
+    ///   across the selected languages and keeping the best-matching language per window!
+    public static func transcribeFileMultiLanguage(
+        url: URL,
+        selectedLocales: [String],
+        bilingualChunkScan: Bool,
+        activitySamples: [ActivitySample],
+        speakers: [SpeakerProfile],
+        onStageProgress: (@MainActor @Sendable (String, Double?) -> Void)? = nil
+    ) async -> FileTranscriptionResult {
+        var unique: [String] = []
+        for loc in selectedLocales where !loc.isEmpty && !unique.contains(loc) {
+            unique.append(loc)
+        }
+        guard !unique.isEmpty else {
+            return await transcribeFileAutoDetect(
+                url: url,
+                preferredLocales: ["en-US", "zh-TW"],
+                autoDetect: true,
+                activitySamples: activitySamples,
+                speakers: speakers
+            )
+        }
+
+        if unique.count == 1 {
+            let loc = unique[0]
+            onStageProgress?("SpeechAnalyzer (\(loc))", nil)
+            return await transcribeSingleLocale(
+                url: url,
+                localeIdentifier: loc,
+                activitySamples: activitySamples,
+                speakers: speakers
+            )
+        }
+
+        let totalDuration = fileDurationSeconds(url: url)
+
+        // Bilingual / mixed-language mode: score each selected language per ~22s window and stitch winners!
+        if bilingualChunkScan && totalDuration > 14.0 {
+            let windowSec = 22.0
+            let totalWindows = max(1, Int(ceil(totalDuration / windowSec)))
+            var stitched: [TranscriptSegment] = []
+            var winningLocales: [String] = []
+            var scoreSum = 0.0
+            var engineLabel = "SpeechAnalyzer"
+
+            for wIdx in 0..<totalWindows {
+                let startSec = Double(wIdx) * windowSec
+                let durSec = min(windowSec, totalDuration - startSec)
+                if durSec < 0.8 { break }
+
+                let frac = Double(wIdx) / Double(totalWindows)
+                onStageProgress?(
+                    "Scanning \(TimecodeFormatter.format(startSec))–\(TimecodeFormatter.format(startSec + durSec)) (\(unique.joined(separator: "/")))",
+                    frac
+                )
+
+                guard let sliceURL = extractAudioWindow(from: url, startSeconds: startSec, durationSeconds: durSec) else {
+                    continue
+                }
+                defer { try? FileManager.default.removeItem(at: sliceURL) }
+
+                var bestWindow: FileTranscriptionResult?
+                for loc in unique {
+                    let cand = await transcribeSingleLocale(
+                        url: sliceURL,
+                        localeIdentifier: loc,
+                        activitySamples: [],
+                        speakers: speakers
+                    )
+                    if bestWindow == nil || cand.qualityScore > (bestWindow?.qualityScore ?? -1) {
+                        bestWindow = cand
+                    }
+                }
+
+                if let winner = bestWindow, !winner.segments.isEmpty {
+                    engineLabel = winner.engineName
+                    scoreSum += winner.qualityScore
+                    if !winningLocales.contains(winner.detectedLocale) {
+                        winningLocales.append(winner.detectedLocale)
+                    }
+                    let shifted = winner.segments.map { seg -> TranscriptSegment in
+                        var copy = seg
+                        copy.startTime += startSec
+                        copy.endTime += startSec
+                        return copy
+                    }
+                    stitched.append(contentsOf: shifted)
+                }
+            }
+
+            let localeSummary = winningLocales.isEmpty ? unique[0] : winningLocales.joined(separator: " + ")
+            let avgScore = winningLocales.isEmpty ? 0.0 : scoreSum / Double(max(1, totalWindows))
+            return FileTranscriptionResult(
+                segments: stitched.sorted { $0.startTime < $1.startTime },
+                detectedLocale: localeSummary,
+                qualityScore: avgScore,
+                engineName: engineLabel
+            )
+        }
+
+        // Standard multi-language auto-pick among ONLY the user's selected locales
+        let probeSliceURL: URL? = totalDuration > 35.0
+            ? createSpeechProbeSlice(from: url, activitySamples: activitySamples, maxDuration: 24.0)
+            : nil
+        defer {
+            if let slice = probeSliceURL { try? FileManager.default.removeItem(at: slice) }
+        }
+        let probeURL = probeSliceURL ?? url
+
+        var best: FileTranscriptionResult?
+        for (idx, loc) in unique.enumerated() {
+            let frac = Double(idx) / Double(unique.count + (probeSliceURL != nil ? 1 : 0))
+            onStageProgress?("Testing \(loc) (\(idx + 1)/\(unique.count))...", frac)
+            let cand = await transcribeSingleLocale(
+                url: probeURL,
+                localeIdentifier: loc,
+                activitySamples: probeSliceURL == nil ? activitySamples : [],
+                speakers: probeSliceURL == nil ? speakers : []
+            )
+            if best == nil || cand.qualityScore > (best?.qualityScore ?? -1) {
+                best = cand
+            }
+        }
+
+        guard let winner = best else {
+            return FileTranscriptionResult(segments: [], detectedLocale: unique[0], qualityScore: 0, engineName: "Apple Speech")
+        }
+        if probeSliceURL != nil {
+            onStageProgress?("Transcribing full audio (\(winner.detectedLocale))...", 0.78)
+            return await transcribeSingleLocale(
+                url: url,
+                localeIdentifier: winner.detectedLocale,
+                activitySamples: activitySamples,
+                speakers: speakers
+            )
+        }
+        return winner
+    }
+
     /// Full-file transcription using iOS 26+ `Speech.SpeechAnalyzer` (with `SFSpeechRecognizer` fallback)
     /// and true multi-locale language scoring when `autoDetect == true`.
     public static func transcribeFileAutoDetect(
@@ -920,7 +1092,7 @@ public final class SpeechTranscriber: ObservableObject {
                 let endsSentence = prevTrimmed.last.map { ".?!。？！".contains($0) } ?? false
                 let endsClause = prevTrimmed.last.map { ",，;；".contains($0) } ?? false
 
-                if gap >= 0.65 || (endsSentence && elapsed >= 0.7) || (endsClause && elapsed >= 4.5) || elapsed >= 7.0 {
+                if gap >= 0.55 || (endsSentence && elapsed >= 0.6) || (endsClause && elapsed >= 4.0) || elapsed >= 6.5 {
                     flushChunk()
                 }
             }

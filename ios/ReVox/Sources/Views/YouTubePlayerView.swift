@@ -182,6 +182,7 @@ public struct YouTubeImportSheetView: View {
 
     let onImport: (RecordingSession, Double) -> Void
 
+    @AppStorage("revox.uiLanguage") private var uiLanguageRaw: String = AppUILanguage.auto.rawValue
     @State private var urlInput: String = YouTubeInputImporter.presets[0].url
     @State private var titleOverride: String = YouTubeInputImporter.presets[0].title
     @State private var useLiveReVoxTranscription: Bool = false
@@ -190,10 +191,13 @@ public struct YouTubeImportSheetView: View {
     @State private var isLoading: Bool = false
     @State private var errorMessage: String?
 
+    private var uiLanguage: AppUILanguage { AppUILanguage(rawValue: uiLanguageRaw) ?? .auto }
+    private func L(_ key: String) -> String { ReVoxL10n.text(key, language: uiLanguage) }
+
     public var body: some View {
         NavigationStack {
             Form {
-                Section("Quick Test Presets (Pre-Scanned Official CC)") {
+                Section(L("yt.presets")) {
                     ForEach(YouTubeInputImporter.presets) { preset in
                         Button {
                             urlInput = preset.url
@@ -214,7 +218,7 @@ public struct YouTubeImportSheetView: View {
                     }
                 }
 
-                Section("YouTube URL") {
+                Section(L("yt.url_section")) {
                     TextField("https://www.youtube.com/watch?v=...", text: $urlInput)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -227,9 +231,9 @@ public struct YouTubeImportSheetView: View {
                             }
                         }
 
-                    TextField("Custom Title (optional)", text: $titleOverride)
+                    TextField(L("yt.custom_title"), text: $titleOverride)
 
-                    Toggle("Scan Live App Audio on Play (Custom URL)", isOn: $useLiveReVoxTranscription)
+                    Toggle(L("yt.scan_on_play"), isOn: $useLiveReVoxTranscription)
                         .onChange(of: useLiveReVoxTranscription) { _, liveMode in
                             if liveMode {
                                 transcriptText = ""
@@ -238,7 +242,7 @@ public struct YouTubeImportSheetView: View {
                             }
                         }
 
-                    Toggle("Require Passkey to Listen", isOn: $lockWithPasskey)
+                    Toggle(L("detail.require_passkey"), isOn: $lockWithPasskey)
 
                     if let errorMessage {
                         Text(errorMessage)
@@ -248,21 +252,21 @@ public struct YouTubeImportSheetView: View {
                 }
 
                 if !useLiveReVoxTranscription {
-                    Section("Official Reference SRT / VTT Captions (Optional)") {
+                    Section(L("yt.ref_captions")) {
                         TextEditor(text: $transcriptText)
                             .frame(minHeight: 140)
                             .font(.caption.monospaced())
                     }
                 }
             }
-            .navigationTitle("YouTube Test Input")
+            .navigationTitle(L("yt.title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(L("common.cancel")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isLoading ? "Loading..." : "Import") {
+                    Button(isLoading ? "..." : L("common.import")) {
                         Task { await performImport() }
                     }
                     .disabled(isLoading)

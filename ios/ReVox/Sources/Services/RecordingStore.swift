@@ -311,6 +311,86 @@ public final class RecordingStore: ObservableObject {
         persist()
     }
 
+    public func updateSegment(
+        sessionId: String,
+        segmentId: String,
+        text: String? = nil,
+        localeIdentifier: String? = nil
+    ) {
+        guard let sIdx = sessions.firstIndex(where: { $0.id == sessionId }),
+              let tIdx = sessions[sIdx].transcript.firstIndex(where: { $0.id == segmentId }) else { return }
+        if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            sessions[sIdx].transcript[tIdx].text = text
+        }
+        if let localeIdentifier {
+            sessions[sIdx].transcript[tIdx].localeIdentifier = localeIdentifier
+        }
+        persist()
+    }
+
+    /// Reassigns a single transcript segment to an existing speaker, a cross-recording person, or a brand-new speaker,
+    /// recalculating per-speaker speaking durations/counts and reconciling cross-recording voice profiles.
+    public func reassignSegmentSpeaker(
+        sessionId: String,
+        segmentId: String,
+        speakerId: String,
+        displayName: String,
+        personId: String? = nil,
+        voiceEstimate: VoiceGenderEstimate = .neutral,
+        pitchHz: Double? = nil
+    ) {
+        guard let sIdx = sessions.firstIndex(where: { $0.id == sessionId }),
+              let tIdx = sessions[sIdx].transcript.firstIndex(where: { $0.id == segmentId }) else { return }
+
+        sessions[sIdx].transcript[tIdx].speakerId = speakerId
+        sessions[sIdx].transcript[tIdx].speakerLabel = displayName
+        sessions[sIdx].transcript[tIdx].personId = personId
+        sessions[sIdx].transcript[tIdx].voiceEstimate = voiceEstimate
+        if let pitchHz {
+            sessions[sIdx].transcript[tIdx].pitchHz = pitchHz
+        }
+
+        // Ensure speaker profile exists and recompute counts/durations accurately from segments
+        if !sessions[sIdx].speakers.contains(where: { $0.id == speakerId }) {
+            let defaultPitch: Double = pitchHz ?? (voiceEstimate == .male ? 125 : (voiceEstimate == .female ? 215 : 170))
+            sessions[sIdx].speakers.append(SpeakerProfile(
+                id: speakerId,
+                personId: personId,
+                displayName: displayName,
+                voiceEstimate: voiceEstimate,
+                averagePitchHz: defaultPitch,
+                speakingSeconds: 0,
+                segmentCount: 0
+            ))
+        } else if let pIdx = sessions[sIdx].speakers.firstIndex(where: { $0.id == speakerId }) {
+            sessions[sIdx].speakers[pIdx].displayName = displayName
+            if let personId { sessions[sIdx].speakers[pIdx].personId = personId }
+        }
+
+        for pIdx in sessions[sIdx].speakers.indices {
+            let sid = sessions[sIdx].speakers[pIdx].id
+            let matching = sessions[sIdx].transcript.filter { $0.speakerId == sid }
+            sessions[sIdx].speakers[pIdx].segmentCount = matching.count
+            sessions[sIdx].speakers[pIdx].speakingSeconds = matching.reduce(0.0) { $0 + max(0.5, $1.endTime - $1.startTime) }
+        }
+        // Keep speakers sorted alphabetically by ID
+        sessions[sIdx].speakers.sort { $0.id < $1.id }
+
+        let reconciled = VoicePersonRegistry.reconcile(sessions: sessions, existingPeople: voicePeople)
+        sessions = reconciled.sessions
+        voicePeople = reconciled.people
+        persist()
+    }
+
+    public static func nextSpeakerLetter(for session: RecordingSession) -> String {
+        let existing = Set(session.speakers.map(\.id))
+        for scalar in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" {
+            let letter = String(scalar)
+            if !existing.contains(letter) { return letter }
+        }
+        return "S\(session.speakers.count + 1)"
+    }
+
     public func renameSpeaker(sessionId: String, speakerId: String, newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let sIdx = sessions.firstIndex(where: { $0.id == sessionId }) else { return }

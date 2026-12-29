@@ -7,9 +7,13 @@ public struct PlacesDirectoryView: View {
     @ObservedObject var recorder: AudioRecorderEngine
     @ObservedObject var passkeyManager: PasskeyAccessManager
 
+    @AppStorage("revox.uiLanguage") private var uiLanguageRaw: String = AppUILanguage.auto.rawValue
     @State private var searchQuery: String = ""
     @State private var selectedPlaceId: String? = nil
     @State private var cameraPosition: MapCameraPosition = .automatic
+
+    private var uiLanguage: AppUILanguage { AppUILanguage(rawValue: uiLanguageRaw) ?? .auto }
+    private func L(_ key: String) -> String { ReVoxL10n.text(key, language: uiLanguage) }
 
     private var allPlaces: [PlaceCluster] {
         PlaceRegistry.clusterPlaces(from: store.sessions)
@@ -57,18 +61,18 @@ public struct PlacesDirectoryView: View {
                     .frame(height: 230)
                     .listRowInsets(EdgeInsets())
                 } header: {
-                    Text("Recording Map")
+                    Text(L("places.map"))
                 }
             }
 
             if filteredPlaces.isEmpty {
                 ContentUnavailableView(
-                    "No Geotagged Recordings",
+                    L("places.empty_title"),
                     systemImage: "map",
-                    description: Text(searchQuery.isEmpty ? "Enable Location Tagging when recording to organize sessions by venue and city." : "No places matched \"\(searchQuery)\".")
+                    description: Text(L("places.empty_desc"))
                 )
             } else {
-                Section("Places (\(filteredPlaces.count))") {
+                Section("\(L("tab.places")) (\(filteredPlaces.count))") {
                     ForEach(filteredPlaces) { place in
                         NavigationLink {
                             PlaceRecordingsDetailView(
@@ -102,7 +106,7 @@ public struct PlacesDirectoryView: View {
                                 Spacer()
 
                                 VStack(alignment: .trailing, spacing: 2) {
-                                    Text("\(place.sessionCount) 筆")
+                                    Text("\(place.sessionCount) \(L("places.count_unit"))")
                                         .font(.caption.weight(.semibold))
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
@@ -119,8 +123,8 @@ public struct PlacesDirectoryView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("Places")
-        .searchable(text: $searchQuery, prompt: "Search city, district, or venue...")
+        .navigationTitle(L("tab.places"))
+        .searchable(text: $searchQuery, prompt: L("places.search"))
     }
 }
 
@@ -129,6 +133,10 @@ public struct PlaceRecordingsDetailView: View {
     @ObservedObject var store: RecordingStore
     @ObservedObject var recorder: AudioRecorderEngine
     @ObservedObject var passkeyManager: PasskeyAccessManager
+
+    @AppStorage("revox.uiLanguage") private var uiLanguageRaw: String = AppUILanguage.auto.rawValue
+    private var uiLanguage: AppUILanguage { AppUILanguage(rawValue: uiLanguageRaw) ?? .auto }
+    private func L(_ key: String) -> String { ReVoxL10n.text(key, language: uiLanguage) }
 
     private var matchingSessions: [RecordingSession] {
         PlaceRegistry.findRecordings(forPlaceId: place.id, in: store.sessions)
@@ -150,13 +158,13 @@ public struct PlaceRecordingsDetailView: View {
                 .frame(height: 170)
                 .listRowInsets(EdgeInsets())
 
-                LabeledContent("Location", value: place.displayTitle)
-                LabeledContent("Coordinates", value: String(format: "%.4f, %.4f", place.latitude, place.longitude))
-                LabeledContent("Recordings", value: "\(matchingSessions.count)")
-                LabeledContent("Total Audio", value: TimecodeFormatter.format(place.totalDuration))
+                LabeledContent(L("places.location"), value: place.displayTitle)
+                LabeledContent(L("places.coords"), value: String(format: "%.4f, %.4f", place.latitude, place.longitude))
+                LabeledContent(L("places.recordings"), value: "\(matchingSessions.count)")
+                LabeledContent(L("places.total_audio"), value: TimecodeFormatter.format(place.totalDuration))
             }
 
-            Section("Recordings at \(place.placeName)") {
+            Section("\(L("places.recordings_at")) \(place.placeName)") {
                 ForEach(matchingSessions) { session in
                     NavigationLink {
                         SessionDetailView(
@@ -184,7 +192,7 @@ public struct PlaceRecordingsDetailView: View {
                             HStack(spacing: 8) {
                                 Text(session.participantSummary.conciseLabel)
                                 Text("·")
-                                Text(session.audioCaptureMode.title)
+                                Text(ReVoxL10n.audioModeLabel(session.audioCaptureMode, language: uiLanguage))
                             }
                             .font(.caption)
                             .foregroundStyle(.secondary)

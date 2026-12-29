@@ -37,7 +37,24 @@ public struct ActivityTimelineView: View {
     let onCycleRate: () -> Void
     let onBookmark: () -> Void
 
+    @AppStorage("revox.uiLanguage") private var uiLanguageRaw: String = AppUILanguage.auto.rawValue
     @State private var scrubPreviewTime: Double?
+
+    private var uiLanguage: AppUILanguage {
+        AppUILanguage(rawValue: uiLanguageRaw) ?? .auto
+    }
+
+    private func L(_ key: String) -> String {
+        ReVoxL10n.text(key, language: uiLanguage)
+    }
+
+    private func filterLabel(_ item: TimelineActivityFilter) -> String {
+        switch item {
+        case .all: return L("activity.all")
+        case .speech: return L("activity.speech")
+        case .motion: return L("activity.movement")
+        }
+    }
 
     private let speechColor = Color(red: 0.84, green: 0.23, blue: 0.18)
     private let motionColor = Color(red: 0.78, green: 0.48, blue: 0.10)
@@ -50,11 +67,11 @@ public struct ActivityTimelineView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 HStack(spacing: 10) {
-                    legendDot(color: speechColor, text: "Speech")
-                    legendDot(color: motionColor, text: "Movement")
-                    legendDot(color: quietColor, text: "Quiet")
+                    legendDot(color: speechColor, text: L("activity.speech"))
+                    legendDot(color: motionColor, text: L("activity.movement"))
+                    legendDot(color: quietColor, text: L("activity.quiet"))
                     if !scannedRanges.isEmpty || activeScanRange != nil {
-                        legendDot(color: activeScanRange != nil ? activeScanColor : scannedColor, text: activeScanRange != nil ? "Scanning" : "Scanned")
+                        legendDot(color: activeScanRange != nil ? activeScanColor : scannedColor, text: activeScanRange != nil ? L("timeline.scanning") : L("timeline.scanned"))
                     }
                 }
                 .font(.caption)
@@ -194,9 +211,9 @@ public struct ActivityTimelineView: View {
             .accessibilityValue("\(TimecodeFormatter.format(currentTime, showTenths: true)) of \(TimecodeFormatter.format(duration, showTenths: true))")
 
             if !isLiveRecording {
-                Picker("Activity Filter", selection: $filter) {
+                Picker(L("activity.all"), selection: $filter) {
                     ForEach(TimelineActivityFilter.allCases) { item in
-                        Text(item.rawValue).tag(item)
+                        Text(filterLabel(item)).tag(item)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -207,10 +224,10 @@ public struct ActivityTimelineView: View {
                             .frame(minWidth: 44, minHeight: 44)
                     }
                     .buttonStyle(.bordered)
-                    .accessibilityLabel("Previous speech or movement spike")
+                    .accessibilityLabel(L("common.prev"))
 
                     Button(action: onTogglePlay) {
-                        Label(isPlaying ? "Pause" : "Play", systemImage: isPlaying ? "pause.fill" : "play.fill")
+                        Label(isPlaying ? L("timeline.pause") : L("timeline.play"), systemImage: isPlaying ? "pause.fill" : "play.fill")
                             .frame(minHeight: 32)
                             .frame(maxWidth: .infinity)
                     }
@@ -221,18 +238,18 @@ public struct ActivityTimelineView: View {
                             .frame(minWidth: 44, minHeight: 44)
                     }
                     .buttonStyle(.bordered)
-                    .accessibilityLabel("Next speech or movement spike")
+                    .accessibilityLabel(L("common.next"))
 
                     Button(action: onBookmark) {
                         Image(systemName: "bookmark.fill")
                             .frame(minWidth: 44, minHeight: 44)
                     }
                     .buttonStyle(.bordered)
-                    .accessibilityLabel("Bookmark current timestamp")
+                    .accessibilityLabel(L("record.bookmark"))
                 }
 
                 HStack {
-                    Toggle("Skip Silence", isOn: $skipSilence)
+                    Toggle(L("timeline.skip_silence"), isOn: $skipSilence)
                         .font(.subheadline)
 
                     Spacer()

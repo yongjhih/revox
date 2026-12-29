@@ -21,10 +21,18 @@ final class I18nAndSleepTests: XCTestCase {
         XCTAssertEqual(koPriority.first, "ko-KR")
         XCTAssertEqual(koPriority.count, 5)
 
-        // All 5 UI languages have localized labels
-        for lang: AppUILanguage in [.en, .zhTW, .zhCN, .ja, .ko] {
-            XCTAssertFalse(ReVoxL10n.text("record.start", language: lang).isEmpty)
-            XCTAssertFalse(ReVoxL10n.text("sleep.title", language: lang).isEmpty)
+        // Every single i18n key must exist and be non-empty across ALL 5 UI languages (en, zh-TW, zh-CN, ja, ko)
+        XCTAssertGreaterThanOrEqual(ReVoxL10n.allKeys.count, 100)
+        for lang in ReVoxL10n.allLanguages {
+            for key in ReVoxL10n.allKeys {
+                let value = ReVoxL10n.text(key, language: lang)
+                XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Empty i18n key \(key) for \(lang)")
+                XCTAssertNotEqual(value, key, "Missing i18n translation for key \(key) in \(lang)")
+            }
+            XCTAssertFalse(ReVoxL10n.voiceLabel(.male, language: lang).isEmpty)
+            XCTAssertFalse(ReVoxL10n.activityLabel(.speech, language: lang).isEmpty)
+            XCTAssertFalse(ReVoxL10n.audioModeLabel(.spatialAudio, language: lang).isEmpty)
+            XCTAssertFalse(ReVoxL10n.playbackDSPTitle(.noiseReduction, language: lang).isEmpty)
         }
     }
 
@@ -131,7 +139,7 @@ final class I18nAndSleepTests: XCTestCase {
         XCTAssertLessThan(SpeechTranscriptScorer.charErrorRate(reference: refZh, hypothesis: hypZh), 0.10)
     }
 
-    func testReplayKitBigEndianStereoPCMConversionAndIncrementalRescanMerge() {
+    func testReplayKitBigEndianStereoPCMConversionAndIncrementalRescanMerge() throws {
         // Encode 4 stereo frames in Big-Endian Int16 (exact ReplayKit .audioApp wire format)
         // Frame 0: L=+16384 (+0.5), R=+16384 (+0.5) -> Mono=+0.5
         // Frame 1: L=-16384 (-0.5), R=+16384 (+0.5) -> Mono=0.0
@@ -174,5 +182,33 @@ final class I18nAndSleepTests: XCTestCase {
         let anecdote = tedSegs.first(where: { $0.text.contains("personal anecdote") })
         XCTAssertNotNil(anecdote)
         XCTAssertEqual(anecdote?.startTime ?? 0, 83.26, accuracy: 1.5)
+
+        // Verify extended speech language catalog & custom BCP-47 normalizer
+        XCTAssertGreaterThanOrEqual(SpeechLanguageOption.allOptions.count, 15)
+        XCTAssertEqual(SpeechLanguageOption.normalizedCustomLocale("es_mx"), "es-MX")
+        XCTAssertEqual(SpeechLanguageOption.normalizedCustomLocale("FR-fr"), "fr-FR")
+        XCTAssertEqual(SpeechLanguageOption.normalizedCustomLocale("zh-hant-tw"), "zh-Hant-TW")
+        XCTAssertNil(SpeechLanguageOption.normalizedCustomLocale("12345"))
+
+        // Verify TranscriptSegment backward-compatible decoding (without localeIdentifier) & round-trip with localeIdentifier
+        let legacyJSON = """
+        {"id":"11111111-1111-1111-1111-111111111111","startTime":1.5,"endTime":4.2,"text":"Legacy segment","confidence":0.94,"kind":"speech","isBookmarked":false,"speakerId":"A","speakerLabel":"Speaker A"}
+        """.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(TranscriptSegment.self, from: legacyJSON)
+        XCTAssertNil(decodedLegacy.localeIdentifier)
+        XCTAssertEqual(decodedLegacy.text, "Legacy segment")
+
+        let localizedSeg = TranscriptSegment(
+            startTime: 5.0,
+            endTime: 9.0,
+            text: "こんにちは、テストです。",
+            confidence: 0.96,
+            speakerId: "B",
+            speakerLabel: "Speaker B",
+            localeIdentifier: "ja-JP"
+        )
+        let roundTrip = try JSONDecoder().decode(TranscriptSegment.self, from: JSONEncoder().encode(localizedSeg))
+        XCTAssertEqual(roundTrip.localeIdentifier, "ja-JP")
+        XCTAssertEqual(roundTrip.speakerId, "B")
     }
 }

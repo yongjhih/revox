@@ -28,6 +28,11 @@ public struct SessionDetailView: View {
     @State private var showExportSheet: Bool = false
     @State private var showEditPlaceAlert: Bool = false
     @State private var showDeleteConfirm: Bool = false
+    @State private var showRescanLanguageSheet: Bool = false
+    @State private var languagePickerSegment: TranscriptSegment? = nil
+    @State private var rescanningSegmentId: String? = nil
+    @State private var customScanLocales: [String]? = nil
+    @State private var customBilingualMode: Bool = false
     @State private var draftPlaceName: String = ""
     @State private var isRetranscribing: Bool = false
     @State private var retranscribeMessage: String? = nil
@@ -154,26 +159,26 @@ public struct SessionDetailView: View {
                                 recorder.pausePlayback()
                                 passkeyManager.lock(sessionId: session.id)
                             } label: {
-                                Label("Lock Now", systemImage: "lock.fill")
+                                Label(L("detail.lock_now"), systemImage: "lock.fill")
                             }
                         }
                         Button(role: .destructive) {
                             Task {
                                 let ok = await passkeyManager.authorize(
-                                    reason: "Disable Passkey lock for \"\(session.title)\""
+                                    reason: "\(L("detail.remove_passkey")) — \(session.title)"
                                 )
                                 if ok {
                                     store.setPasskeyProtection(sessionId: session.id, enabled: false)
                                 }
                             }
                         } label: {
-                            Label("Remove Passkey Requirement", systemImage: "lock.slash")
+                            Label(L("detail.remove_passkey"), systemImage: "lock.slash")
                         }
                     } else {
                         Button {
                             Task {
                                 let ok = await passkeyManager.authorize(
-                                    reason: "Require Passkey authorization before listening to \"\(session.title)\""
+                                    reason: "\(L("detail.require_passkey")) — \(session.title)"
                                 )
                                 if ok {
                                     recorder.pausePlayback()
@@ -182,12 +187,12 @@ public struct SessionDetailView: View {
                                 }
                             }
                         } label: {
-                            Label("Require Passkey to Listen", systemImage: "person.badge.key.fill")
+                            Label(L("detail.require_passkey"), systemImage: "person.badge.key.fill")
                         }
                     }
                 } label: {
                     Label(
-                        session.isPasskeyProtected ? "Passkey Protected" : "Passkey Lock",
+                        L("detail.passkey_required"),
                         systemImage: session.isPasskeyProtected ? (isLocked ? "lock.fill" : "lock.open.fill") : "lock.open"
                     )
                 }
@@ -195,33 +200,64 @@ public struct SessionDetailView: View {
                 if !isLocked {
                     Menu {
                         Button {
+                            showRescanLanguageSheet = true
+                        } label: {
+                            Label(L("rescan.pick_languages"), systemImage: "globe")
+                        }
+                        Button {
                             clearAndRescanSession()
                         } label: {
-                            Label("Clear Transcript & Re-Scan", systemImage: "arrow.counterclockwise")
+                            Label(L("list.clear_rescan"), systemImage: "arrow.counterclockwise")
                         }
                         Button {
                             showExportSheet = true
                         } label: {
-                            Label("Export Markdown", systemImage: "square.and.arrow.up")
+                            Label(L("detail.export_md"), systemImage: "square.and.arrow.up")
                         }
                         Divider()
                         Button(role: .destructive) {
                             showDeleteConfirm = true
                         } label: {
-                            Label("Delete Recording", systemImage: "trash")
+                            Label(L("list.delete_recording"), systemImage: "trash")
                         }
                     } label: {
-                        Label("More", systemImage: "ellipsis.circle")
+                        Label(L("common.more"), systemImage: "ellipsis.circle")
                     }
                 }
             }
         }
+        .sheet(isPresented: $showRescanLanguageSheet) {
+            RescanLanguageSheetView(
+                initialLocales: customScanLocales ?? [
+                    uiLanguage.inferredSpeechLocale().rawValue,
+                    "en-US"
+                ],
+                onStartRescan: { selectedLocales, bilingualMode, clearFirst in
+                    runMultiLanguageRescan(
+                        locales: selectedLocales,
+                        bilingualChunkScan: bilingualMode,
+                        clearFirst: clearFirst
+                    )
+                }
+            )
+        }
+        .sheet(item: $languagePickerSegment) { targetSeg in
+            RescanLanguageSheetView(
+                initialLocales: [targetSeg.localeIdentifier ?? session.localeIdentifier],
+                singleSelectMode: true,
+                onStartRescan: { selectedLocales, _, _ in
+                    if let chosen = selectedLocales.first {
+                        retranscribeSingleSegment(targetSeg, locale: chosen)
+                    }
+                }
+            )
+        }
         .confirmationDialog(
-            "Delete \"\(session.title)\"?",
+            "\(L("list.delete_recording")) \"\(session.title)\"?",
             isPresented: $showDeleteConfirm,
             titleVisibility: .visible
         ) {
-            Button("Delete Recording", role: .destructive) {
+            Button(L("list.delete_recording"), role: .destructive) {
                 if isCapturingYouTube {
                     finishYouTubeScan(pauseVideo: true)
                 }
@@ -231,9 +267,9 @@ public struct SessionDetailView: View {
                 store.delete(id: session.id)
                 dismiss()
             }
-            Button("Cancel", role: .cancel) {}
+            Button(L("common.cancel"), role: .cancel) {}
         } message: {
-            Text("This removes the recording, its transcript, and any local audio file from this device.")
+            Text(L("detail.delete_confirm_msg"))
         }
         .sheet(isPresented: $showExportSheet) {
             NavigationStack {
@@ -244,11 +280,11 @@ public struct SessionDetailView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding()
                 }
-                .navigationTitle("Export Transcript")
+                .navigationTitle(L("detail.export_title"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { showExportSheet = false }
+                        Button(L("common.done")) { showExportSheet = false }
                     }
                 }
             }
@@ -266,9 +302,9 @@ public struct SessionDetailView: View {
                 .foregroundStyle(.tint)
 
             VStack(spacing: 8) {
-                Text("Passkey Authorization Required")
+                Text(L("detail.passkey_required"))
                     .font(.title3.weight(.semibold))
-                Text("This recording is individually protected. Authenticate with \(passkeyManager.biometryDisplayName) to listen to audio and view its transcript.")
+                Text(L("detail.passkey_desc"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -293,12 +329,12 @@ public struct SessionDetailView: View {
             Button {
                 Task {
                     _ = await passkeyManager.authorize(
-                        reason: "Unlock \"\(session.title)\" to listen",
+                        reason: "\(L("detail.unlock")) — \(session.title)",
                         sessionId: session.id
                     )
                 }
             } label: {
-                Label("Unlock with \(passkeyManager.biometryDisplayName)", systemImage: "faceid")
+                Label(L("detail.unlock"), systemImage: "faceid")
                     .font(.headline)
                     .frame(minWidth: 240, minHeight: 48)
             }
@@ -319,14 +355,15 @@ public struct SessionDetailView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
                         if session.isSample {
-                            Text("Sample")
+                            Text(L("common.sample"))
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
                                 .background(.secondary.opacity(0.16), in: Capsule())
                         }
+                        let modeLabel = ReVoxL10n.audioModeLabel(session.audioCaptureMode, language: uiLanguage)
                         Label(
-                            session.channelCount >= 2 ? "\(session.audioCaptureMode.title) · \(session.channelCount)ch" : session.audioCaptureMode.title,
+                            session.channelCount >= 2 ? "\(modeLabel) · \(session.channelCount)ch" : modeLabel,
                             systemImage: session.audioCaptureMode == .spatialAudio ? "airpodspro" : "waveform"
                         )
                         .font(.caption.weight(.semibold))
@@ -334,19 +371,32 @@ public struct SessionDetailView: View {
                         .padding(.vertical, 3)
                         .background(Color.accentColor.opacity(0.14), in: Capsule())
 
-                        Text(session.localeIdentifier)
-                            .font(.caption2.monospacedDigit().weight(.semibold))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(.secondary.opacity(0.14), in: Capsule())
+                        Button {
+                            showRescanLanguageSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "globe")
+                                    .font(.caption2)
+                                Text(session.localeIdentifier)
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8, weight: .bold))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                            .foregroundStyle(.tint)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L("segment.edit_lang_tap"))
 
                         if session.isPasskeyProtected {
-                            Label("Passkey Unlocked", systemImage: "lock.open.fill")
+                            Label(L("detail.passkey_unlocked"), systemImage: "lock.open.fill")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.tint)
                         }
                         Spacer()
-                        Text("\(Int(session.speechRatio * 100))% speech")
+                        Text("\(Int(session.speechRatio * 100))% \(L("detail.speech_ratio"))")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -366,17 +416,17 @@ public struct SessionDetailView: View {
                                 }
                             }
                             Spacer()
-                            Button("Edit") {
+                            Button(L("common.edit")) {
                                 draftPlaceName = loc.placeName
                                 showEditPlaceAlert = true
                             }
                             .font(.caption.weight(.semibold))
                         } else {
-                            Text("No location tagged")
+                            Text(L("detail.no_location"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Button("Add Place") {
+                            Button(L("detail.add_place")) {
                                 draftPlaceName = ""
                                 showEditPlaceAlert = true
                             }
@@ -387,10 +437,10 @@ public struct SessionDetailView: View {
                     .padding(.vertical, 9)
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
-                .alert("Tag Recording Place", isPresented: $showEditPlaceAlert) {
-                    TextField("Venue or Room (e.g. Taipei Studio)", text: $draftPlaceName)
-                    Button("Cancel", role: .cancel) {}
-                    Button("Save") {
+                .alert(L("detail.tag_place_title"), isPresented: $showEditPlaceAlert) {
+                    TextField(L("places.location"), text: $draftPlaceName)
+                    Button(L("common.cancel"), role: .cancel) {}
+                    Button(L("common.save")) {
                         let trimmed = draftPlaceName.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty else { return }
                         let base = session.location
@@ -400,14 +450,14 @@ public struct SessionDetailView: View {
                                 latitude: base?.latitude ?? 0,
                                 longitude: base?.longitude ?? 0,
                                 placeName: trimmed,
-                                locality: base?.locality ?? "Custom Place",
+                                locality: base?.locality ?? "",
                                 administrativeArea: base?.administrativeArea,
                                 country: base?.country
                             )
                         )
                     }
                 } message: {
-                    Text("Label where this recording was captured so it groups neatly in Places.")
+                    Text(L("detail.tag_place_msg"))
                 }
 
                 // Live Model Download / Transcription / YouTube Scan Progress Banner on Details Page
@@ -416,7 +466,7 @@ public struct SessionDetailView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "arrow.down.circle.fill")
                                 .foregroundStyle(.tint)
-                            Text("Downloading Apple Speech Model (\(dl.locale))")
+                            Text("\(L("list.downloading_model")) (\(dl.locale))")
                                 .font(.caption.weight(.semibold))
                             Spacer()
                             Text("\(Int((dl.fraction * 100).rounded()))%")
@@ -468,7 +518,7 @@ public struct SessionDetailView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: coverage == 0 ? "waveform.badge.magnifyingglass" : "waveform.circle.fill")
                                     .foregroundStyle(Color(red: 0.16, green: 0.62, blue: 0.56))
-                                Text(coverage == 0 ? "Transcript Not Scanned Yet" : "YouTube Transcript Scan Progress")
+                                Text(coverage == 0 ? L("detail.not_scanned_title") : L("detail.yt_scan_progress"))
                                     .font(.caption.weight(.semibold))
                                 Spacer()
                                 Text("\(Int((coverage * 100).rounded()))%")
@@ -477,7 +527,7 @@ public struct SessionDetailView: View {
                             }
                             ProgressView(value: coverage)
                                 .tint(Color(red: 0.16, green: 0.62, blue: 0.56))
-                            Text("Seek to any part of the video and press Play to scan & transcribe from there first.")
+                            Text(L("detail.yt_scan_hint"))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -490,7 +540,7 @@ public struct SessionDetailView: View {
                 if let videoId = session.youtubeVideoId {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Label("YouTube Test Input", systemImage: "play.rectangle.fill")
+                            Label(L("detail.yt_input"), systemImage: "play.rectangle.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Color(red: 0.84, green: 0.23, blue: 0.18))
                             Spacer()
@@ -504,8 +554,8 @@ public struct SessionDetailView: View {
                             } label: {
                                 Label(
                                     isCapturingYouTube
-                                        ? "Scanning"
-                                        : (isMostlyScanned ? "Scanned" : (ytAutoScanOnPlay ? "Scan Unscanned" : "Scan OFF")),
+                                        ? L("timeline.scanning")
+                                        : (isMostlyScanned ? L("timeline.scanned") : (ytAutoScanOnPlay ? L("detail.scan_unscanned") : L("detail.scan_off"))),
                                     systemImage: isCapturingYouTube
                                         ? "waveform.circle.fill"
                                         : (isMostlyScanned ? "checkmark.circle.fill" : (ytAutoScanOnPlay ? "waveform" : "waveform.slash"))
@@ -521,7 +571,7 @@ public struct SessionDetailView: View {
                             }
                             .buttonStyle(.plain)
 
-                            Button(showYouTubeVideo ? "Hide Video" : "Show Video") {
+                            Button(showYouTubeVideo ? L("detail.hide_video") : L("detail.show_video")) {
                                 showYouTubeVideo.toggle()
                             }
                             .font(.caption.weight(.semibold))
@@ -601,8 +651,8 @@ public struct SessionDetailView: View {
                             let activeSeg = activeIdx.map { session.transcript[$0] }
                             let nextSeg = activeIdx.flatMap { ($0 + 1) < session.transcript.count ? session.transcript[$0 + 1] : nil }
                             let liveCaptionText: String = {
-                                if !recorder.transcriber.livePartialText.isEmpty {
-                                    return recorder.transcriber.livePartialText
+                                if !recorder.livePartialTranscript.isEmpty {
+                                    return "\(recorder.livePartialTranscript) ▍"
                                 }
                                 return recorder.liveSegments.last?.text ?? "Listening to YouTube audio..."
                             }()
@@ -629,7 +679,7 @@ public struct SessionDetailView: View {
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(Color.white.opacity(0.85))
                                         if let est = seg.voiceEstimate {
-                                            Text(est.shortLabel)
+                                            Text(ReVoxL10n.voiceLabel(est, language: uiLanguage))
                                                 .font(.caption2)
                                                 .foregroundStyle(Color.white.opacity(0.62))
                                         }
@@ -658,7 +708,7 @@ public struct SessionDetailView: View {
 
                                 if let next = nextSeg {
                                     HStack(spacing: 6) {
-                                        Text("Next:")
+                                        Text("\(L("common.next")):")
                                             .font(.caption2.weight(.semibold))
                                             .foregroundStyle(Color.white.opacity(0.48))
                                         Text(next.text)
@@ -676,7 +726,7 @@ public struct SessionDetailView: View {
                                             ytSeekTrigger += 1
                                         }
                                     } label: {
-                                        Label("Prev", systemImage: "chevron.left")
+                                        Label(L("common.prev"), systemImage: "chevron.left")
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(Color.white.opacity(0.88))
                                             .frame(minHeight: 36)
@@ -692,7 +742,7 @@ public struct SessionDetailView: View {
                                             ytSeekTrigger += 1
                                         }
                                     } label: {
-                                        Label("Next", systemImage: "chevron.right")
+                                        Label(L("common.next"), systemImage: "chevron.right")
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(Color.white.opacity(0.88))
                                             .frame(minHeight: 36)
@@ -781,17 +831,17 @@ public struct SessionDetailView: View {
                         Label(L("detail.playback_dsp"), systemImage: "slider.horizontal.3")
                             .font(.subheadline.weight(.semibold))
                         Spacer()
-                        Text(recorder.playbackEnhancement.title)
+                        Text(ReVoxL10n.playbackDSPTitle(recorder.playbackEnhancement, language: uiLanguage))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.tint)
                     }
 
-                    Picker("Playback Audio Enhancement", selection: Binding(
+                    Picker(L("detail.playback_dsp"), selection: Binding(
                         get: { recorder.playbackEnhancement },
                         set: { recorder.setPlaybackEnhancement($0) }
                     )) {
                         ForEach(PlaybackEnhancementMode.allCases, id: \.self) { mode in
-                            Text(mode.title).tag(mode)
+                            Text(ReVoxL10n.playbackDSPTitle(mode, language: uiLanguage)).tag(mode)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -983,7 +1033,7 @@ public struct SessionDetailView: View {
                 // Detected Speech & Movement Spikes quick jump chips
                 if !visibleSpikes.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Detected Activity Peaks")
+                        Text(L("detail.peaks"))
                             .font(.headline)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
@@ -1021,8 +1071,14 @@ public struct SessionDetailView: View {
                         Spacer()
                         if session.audioFileName != nil || session.youtubeVideoId != nil {
                             Menu {
+                                Button {
+                                    showRescanLanguageSheet = true
+                                } label: {
+                                    Label(L("rescan.pick_languages"), systemImage: "globe")
+                                }
+                                Divider()
                                 if session.audioFileName != nil {
-                                    Button("Auto-Detect Language (Recommended)") {
+                                    Button(L("detail.auto_detect_rec")) {
                                         retranscribe(locale: nil)
                                     }
                                     Divider()
@@ -1036,18 +1092,18 @@ public struct SessionDetailView: View {
                                 Button(role: .destructive) {
                                     clearAndRescanSession()
                                 } label: {
-                                    Label("Clear Transcript & Re-Scan", systemImage: "arrow.counterclockwise")
+                                    Label(L("list.clear_rescan"), systemImage: "arrow.counterclockwise")
                                 }
                             } label: {
                                 Label(
-                                    (isRetranscribing || store.refiningSessionIds.contains(session.id)) ? "Refining..." : L("detail.retranscribe"),
+                                    (isRetranscribing || store.refiningSessionIds.contains(session.id)) ? "..." : L("detail.retranscribe"),
                                     systemImage: "waveform.and.magnifyingglass"
                                 )
                                 .font(.caption.weight(.semibold))
                             }
                             .disabled(isRetranscribing || store.refiningSessionIds.contains(session.id))
                         }
-                        Text("\(filteredSegments.count) lines")
+                        Text("\(filteredSegments.count) \(L("common.lines"))")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -1056,7 +1112,7 @@ public struct SessionDetailView: View {
                         HStack(spacing: 8) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text("Refining transcript accuracy with Apple SpeechAnalyzer...")
+                            Text(L("detail.refining"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -1068,9 +1124,9 @@ public struct SessionDetailView: View {
 
                     if filteredSegments.isEmpty {
                         ContentUnavailableView(
-                            "No Transcript Segments",
+                            L("detail.no_segments_title"),
                             systemImage: "text.magnifyingglass",
-                            description: Text(searchQuery.isEmpty ? "Record with on-device speech recognition enabled to see time-synced transcripts." : "No lines matched \"\(searchQuery)\".")
+                            description: Text(L("detail.no_segments_desc"))
                         )
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 24)
@@ -1085,7 +1141,7 @@ public struct SessionDetailView: View {
             }
             .padding()
         }
-        .searchable(text: $searchQuery, prompt: "Search transcript or speaker")
+        .searchable(text: $searchQuery, prompt: L("detail.search_transcript"))
     }
 
     /// Starts incremental live scanning from the user's current seek position (`offset`)
@@ -1103,14 +1159,15 @@ public struct SessionDetailView: View {
             detail: "Starting direct YouTube App Audio capture..."
         )
 
-        let candidates = SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
-        let primaryLocale = speechChoice.resolvedLocaleIdentifier(uiLanguage: uiLanguage)
+        let candidates = customScanLocales ?? SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
+        let primaryLocale = customScanLocales?.first ?? speechChoice.resolvedLocaleIdentifier(uiLanguage: uiLanguage)
+        let enableAuto = (customScanLocales?.count ?? 0) > 1 || (customScanLocales == nil && speechChoice == .auto)
         Task {
             // 1. Capture pure digital YouTube app audio output directly via ReplayKit (.audioApp, mic OFF)
             await recorder.startAppAudioCapture(
                 title: session.title,
                 localeIdentifier: primaryLocale,
-                autoDetectLanguage: speechChoice == .auto,
+                autoDetectLanguage: enableAuto,
                 candidateLocales: candidates
             )
             // 2. Trigger YouTube playVideo() AFTER capture session is active so iOS never interrupts WKWebView
@@ -1182,17 +1239,19 @@ public struct SessionDetailView: View {
             return
         }
 
+        let selectedList = customScanLocales
+        let bilingual = customBilingualMode
         let shouldAuto = (speechChoice == .auto)
-        let preferredLocales = shouldAuto
+        let preferredLocales = selectedList ?? (shouldAuto
             ? SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
-            : [speechChoice.resolvedLocaleIdentifier(uiLanguage: uiLanguage)]
+            : [speechChoice.resolvedLocaleIdentifier(uiLanguage: uiLanguage)])
 
         store.refiningSessionIds.insert(session.id)
         store.setProgress(
             sessionId: session.id,
             label: "Refining scanned segment (\(TimecodeFormatter.format(offset))–\(TimecodeFormatter.format(spanEnd)))...",
             fraction: nil,
-            detail: "Running Apple SpeechAnalyzer accuracy pass"
+            detail: "Running Apple SpeechAnalyzer (\(preferredLocales.joined(separator: ", ")))"
         )
         Task {
             defer {
@@ -1201,13 +1260,27 @@ public struct SessionDetailView: View {
                 store.refiningSessionIds.remove(session.id)
                 store.clearProgress(sessionId: session.id)
             }
-            let result = await SpeechTranscriber.transcribeFileAutoDetect(
-                url: scratchURL,
-                preferredLocales: preferredLocales,
-                autoDetect: shouldAuto,
-                activitySamples: captured.activitySamples,
-                speakers: captured.speakers
-            )
+            let result: SpeechTranscriber.FileTranscriptionResult
+            if let explicitList = selectedList, !explicitList.isEmpty {
+                result = await SpeechTranscriber.transcribeFileMultiLanguage(
+                    url: scratchURL,
+                    selectedLocales: explicitList,
+                    bilingualChunkScan: bilingual,
+                    activitySamples: captured.activitySamples,
+                    speakers: captured.speakers,
+                    onStageProgress: { [weak store] label, frac in
+                        store?.setProgress(sessionId: session.id, label: label, fraction: frac)
+                    }
+                )
+            } else {
+                result = await SpeechTranscriber.transcribeFileAutoDetect(
+                    url: scratchURL,
+                    preferredLocales: preferredLocales,
+                    autoDetect: shouldAuto,
+                    activitySamples: captured.activitySamples,
+                    speakers: captured.speakers
+                )
+            }
             if !result.segments.isEmpty {
                 let shiftedRefined = result.segments.map { seg -> TranscriptSegment in
                     var copy = seg
@@ -1223,6 +1296,67 @@ public struct SessionDetailView: View {
                     replaceEnd: spanEnd
                 )
             }
+        }
+    }
+
+    private func runMultiLanguageRescan(locales: [String], bilingualChunkScan: Bool, clearFirst: Bool) {
+        let cleaned = locales.isEmpty ? [uiLanguage.inferredSpeechLocale().rawValue] : locales
+        customScanLocales = cleaned
+        customBilingualMode = bilingualChunkScan
+
+        if isCapturingYouTube {
+            finishYouTubeScan(pauseVideo: true)
+        }
+        if clearFirst {
+            completedScanRanges = []
+            store.clearTranscriptForRescan(sessionId: session.id)
+        }
+
+        if let fileName = session.audioFileName {
+            let fileURL = recorder.audioDirectoryURL().appendingPathComponent(fileName)
+            guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                retranscribeMessage = "Audio file not found on device."
+                return
+            }
+            isRetranscribing = true
+            store.refiningSessionIds.insert(session.id)
+            store.setProgress(
+                sessionId: session.id,
+                label: "\(L("detail.retranscribe")) (\(cleaned.joined(separator: ", ")))",
+                fraction: 0.05
+            )
+            Task {
+                defer {
+                    isRetranscribing = false
+                    store.refiningSessionIds.remove(session.id)
+                    store.clearProgress(sessionId: session.id)
+                }
+                _ = await recorder.transcriber.requestAuthorization()
+                let result = await SpeechTranscriber.transcribeFileMultiLanguage(
+                    url: fileURL,
+                    selectedLocales: cleaned,
+                    bilingualChunkScan: bilingualChunkScan,
+                    activitySamples: session.activitySamples,
+                    speakers: session.speakers,
+                    onStageProgress: { [weak store] label, frac in
+                        store?.setProgress(sessionId: session.id, label: label, fraction: frac)
+                    }
+                )
+                if result.segments.isEmpty {
+                    retranscribeMessage = "No speech recognized for \(cleaned.joined(separator: ", "))."
+                } else {
+                    store.replaceTranscript(
+                        sessionId: session.id,
+                        segments: result.segments,
+                        localeIdentifier: result.detectedLocale
+                    )
+                    retranscribeMessage = "Updated \(result.segments.count) \(L("common.lines")) · \(result.engineName) (\(result.detectedLocale))."
+                }
+            }
+        } else if session.youtubeVideoId != nil {
+            ytAutoScanOnPlay = true
+            retranscribeMessage = "\(L("timeline.scanning")) (\(cleaned.joined(separator: ", ")))..."
+            beginYouTubeScan(from: activePlaybackTime, triggerPlay: true)
         }
     }
 
@@ -1311,64 +1445,239 @@ public struct SessionDetailView: View {
         }
     }
 
+    private func retranscribeSingleSegment(_ segment: TranscriptSegment, locale: String) {
+        if let fileName = session.audioFileName {
+            let fileURL = recorder.audioDirectoryURL().appendingPathComponent(fileName)
+            guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                store.updateSegment(sessionId: session.id, segmentId: segment.id, localeIdentifier: locale)
+                return
+            }
+            rescanningSegmentId = segment.id
+            store.setProgress(
+                sessionId: session.id,
+                label: "\(L("segment.rescanning")) (\(locale))",
+                fraction: nil
+            )
+            Task {
+                defer {
+                    rescanningSegmentId = nil
+                    store.clearProgress(sessionId: session.id)
+                }
+                _ = await recorder.transcriber.requestAuthorization()
+                if let newText = await SpeechTranscriber.transcribeSegmentSlice(
+                    url: fileURL,
+                    startTime: segment.startTime,
+                    endTime: segment.endTime,
+                    localeIdentifier: locale
+                ) {
+                    store.updateSegment(sessionId: session.id, segmentId: segment.id, text: newText, localeIdentifier: locale)
+                } else {
+                    store.updateSegment(sessionId: session.id, segmentId: segment.id, localeIdentifier: locale)
+                }
+            }
+        } else if session.youtubeVideoId != nil {
+            // Tag segment locale & offer fresh scan from this segment's timestamp in chosen language
+            store.updateSegment(sessionId: session.id, segmentId: segment.id, localeIdentifier: locale)
+            customScanLocales = [locale]
+            customBilingualMode = false
+            recorder.seek(to: segment.startTime, in: session)
+            ytSeekTrigger += 1
+        } else {
+            store.updateSegment(sessionId: session.id, segmentId: segment.id, localeIdentifier: locale)
+        }
+    }
+
+    private func speakerPickerMenu(for segment: TranscriptSegment) -> some View {
+        let nextLetter = RecordingStore.nextSpeakerLetter(for: session)
+        return Menu {
+            if !session.speakers.isEmpty {
+                Section(L("tab.people")) {
+                    ForEach(session.speakers) { spk in
+                        Button {
+                            store.reassignSegmentSpeaker(
+                                sessionId: session.id,
+                                segmentId: segment.id,
+                                speakerId: spk.id,
+                                displayName: spk.displayName,
+                                personId: spk.personId,
+                                voiceEstimate: spk.voiceEstimate,
+                                pitchHz: spk.averagePitchHz
+                            )
+                        } label: {
+                            let label = "\(spk.id) · \(spk.displayName) (\(ReVoxL10n.voiceLabel(spk.voiceEstimate, language: uiLanguage)))"
+                            if segment.speakerId == spk.id {
+                                Label(label, systemImage: "checkmark")
+                            } else {
+                                Text(label)
+                            }
+                        }
+                    }
+                }
+            }
+
+            let extraPeople = store.voicePeople.filter { p in
+                !session.speakers.contains(where: { $0.personId == p.id })
+            }
+            if !extraPeople.isEmpty {
+                Section(L("people.section")) {
+                    ForEach(extraPeople) { person in
+                        Button {
+                            store.reassignSegmentSpeaker(
+                                sessionId: session.id,
+                                segmentId: segment.id,
+                                speakerId: nextLetter,
+                                displayName: person.name,
+                                personId: person.id,
+                                voiceEstimate: person.voiceEstimate,
+                                pitchHz: person.meanPitchHz
+                            )
+                        } label: {
+                            Text("\(person.name) (\(ReVoxL10n.voiceLabel(person.voiceEstimate, language: uiLanguage)))")
+                        }
+                    }
+                }
+            }
+
+            Section(L("segment.new_speaker")) {
+                ForEach([VoiceGenderEstimate.male, .female, .neutral], id: \.self) { est in
+                    Button {
+                        store.reassignSegmentSpeaker(
+                            sessionId: session.id,
+                            segmentId: segment.id,
+                            speakerId: nextLetter,
+                            displayName: "Speaker \(nextLetter)",
+                            personId: nil,
+                            voiceEstimate: est,
+                            pitchHz: est == .male ? 125 : (est == .female ? 215 : 170)
+                        )
+                    } label: {
+                        Label("Speaker \(nextLetter) (\(ReVoxL10n.voiceLabel(est, language: uiLanguage)))", systemImage: "person.badge.plus")
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if let spkId = segment.speakerId {
+                    Text(spkId)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 18, height: 18)
+                        .background(speakerColor(for: spkId), in: Circle())
+                }
+                Text(segment.speakerLabel)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tint)
+                if let est = segment.voiceEstimate {
+                    Text(ReVoxL10n.voiceLabel(est, language: uiLanguage))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(Color.accentColor.opacity(0.10), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func segmentLanguageMenu(for segment: TranscriptSegment) -> some View {
+        let activeLocale = segment.localeIdentifier ?? session.localeIdentifier
+        return Menu {
+            Section(L("segment.change_lang")) {
+                ForEach(SpeechLanguageOption.primaryOptions) { opt in
+                    Button {
+                        retranscribeSingleSegment(segment, locale: opt.id)
+                    } label: {
+                        if activeLocale == opt.id {
+                            Label("\(opt.nativeName) (\(opt.id))", systemImage: "checkmark")
+                        } else {
+                            Text("\(opt.nativeName) (\(opt.id))")
+                        }
+                    }
+                }
+                Divider()
+                Button {
+                    languagePickerSegment = segment
+                } label: {
+                    Label(L("rescan.more_langs") + "...", systemImage: "globe")
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                if rescanningSegmentId == segment.id {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "globe")
+                        .font(.system(size: 9))
+                }
+                Text(activeLocale)
+                    .font(.caption2.monospacedDigit().weight(.medium))
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(Color.secondary.opacity(0.12), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func transcriptRow(_ segment: TranscriptSegment) -> some View {
         let isActive = activePlaybackTime >= segment.startTime && activePlaybackTime <= segment.endTime + 0.4
         let seamColor: Color = isActive
             ? .accentColor
             : (segment.kind == .ambientMotion ? Color(red: 0.78, green: 0.48, blue: 0.10) : Color(red: 0.84, green: 0.23, blue: 0.18))
 
-        return HStack(alignment: .top, spacing: 12) {
-            Button {
-                recorder.seek(to: segment.startTime, in: session)
-                ytSeekTrigger += 1
-            } label: {
-                HStack(alignment: .top, spacing: 10) {
+        return HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Button {
+                    recorder.seek(to: segment.startTime, in: session)
+                    ytSeekTrigger += 1
+                } label: {
                     Text(TimecodeFormatter.format(segment.startTime, showTenths: true))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
-                        .frame(width: 56, alignment: .leading)
+                        .frame(width: 54, alignment: .leading)
+                }
+                .buttonStyle(.plain)
 
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(seamColor)
-                        .frame(width: 4)
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(seamColor)
+                    .frame(width: 4)
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            if let spkId = segment.speakerId {
-                                Text(spkId)
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 18, height: 18)
-                                    .background(speakerColor(for: spkId), in: Circle())
-                            }
-                            Text(segment.speakerLabel)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tint)
-                            if let est = segment.voiceEstimate {
-                                Text(est.shortLabel)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Text(segment.kind.label)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
+                VStack(alignment: .leading, spacing: 6) {
+                    // Tappable Speaker Re-Selector + Tappable Per-Segment Language Picker
+                    HStack(spacing: 6) {
+                        speakerPickerMenu(for: segment)
+                        segmentLanguageMenu(for: segment)
+                        Spacer(minLength: 0)
+                    }
+
+                    Button {
+                        recorder.seek(to: segment.startTime, in: session)
+                        ytSeekTrigger += 1
+                    } label: {
                         Text(segment.text)
                             .font(.body)
                             .foregroundStyle(.primary)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .buttonStyle(.plain)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(.plain)
 
             Button {
                 store.toggleSegmentBookmark(sessionId: session.id, segmentId: segment.id)
             } label: {
                 Image(systemName: segment.isBookmarked ? "bookmark.fill" : "bookmark")
                     .foregroundStyle(segment.isBookmarked ? Color.accentColor : Color.secondary)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(minWidth: 40, minHeight: 44)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(segment.isBookmarked ? "Remove bookmark" : "Bookmark segment")
@@ -1378,5 +1687,254 @@ public struct SessionDetailView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(isActive ? Color.accentColor.opacity(0.10) : Color(.secondarySystemGroupedBackground))
         )
+        .contextMenu {
+            Button {
+                languagePickerSegment = segment
+            } label: {
+                Label(L("segment.change_lang"), systemImage: "globe")
+            }
+            ForEach(session.speakers) { spk in
+                Button {
+                    store.reassignSegmentSpeaker(
+                        sessionId: session.id,
+                        segmentId: segment.id,
+                        speakerId: spk.id,
+                        displayName: spk.displayName,
+                        personId: spk.personId,
+                        voiceEstimate: spk.voiceEstimate,
+                        pitchHz: spk.averagePitchHz
+                    )
+                } label: {
+                    Label("\(L("segment.change_speaker")): \(spk.id) · \(spk.displayName)", systemImage: "person.fill")
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Multi-Language & Drag-to-Reorder Priority Picker Sheet
+
+/// Allows picking one or multiple speech recognition languages (5 primary + 11 world languages + custom BCP-47),
+/// long-pressing & dragging selected languages to set priority order, and choosing bilingual per-segment scanning.
+public struct RescanLanguageSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("revox.uiLanguage") private var uiLanguageRaw: String = AppUILanguage.auto.rawValue
+
+    let singleSelectMode: Bool
+    let priorityConfigMode: Bool
+    let onStartRescan: ([String], Bool, Bool) -> Void
+
+    @State private var selectedLocales: [String]
+    @State private var customLocales: [String]
+    @State private var customInput: String = ""
+    @State private var customError: String? = nil
+    @State private var bilingualChunkScan: Bool = false
+    @State private var clearExistingFirst: Bool = true
+
+    public init(
+        initialLocales: [String],
+        singleSelectMode: Bool = false,
+        priorityConfigMode: Bool = false,
+        onStartRescan: @escaping ([String], Bool, Bool) -> Void
+    ) {
+        self.singleSelectMode = singleSelectMode
+        self.priorityConfigMode = priorityConfigMode
+        self.onStartRescan = onStartRescan
+        var deduped: [String] = []
+        for l in initialLocales where !l.isEmpty && !deduped.contains(l) {
+            deduped.append(l)
+        }
+        if deduped.isEmpty { deduped = ["en-US"] }
+        if singleSelectMode { deduped = [deduped[0]] }
+        let knownIds = Set(SpeechLanguageOption.allOptions.map(\.id))
+        let initialCustom = deduped.filter { !knownIds.contains($0) }
+        self._selectedLocales = State(initialValue: deduped)
+        self._customLocales = State(initialValue: initialCustom)
+        self._bilingualChunkScan = State(initialValue: !singleSelectMode && !priorityConfigMode && deduped.count > 1)
+    }
+
+    private var uiLanguage: AppUILanguage { AppUILanguage(rawValue: uiLanguageRaw) ?? .auto }
+    private func L(_ key: String) -> String { ReVoxL10n.text(key, language: uiLanguage) }
+
+    private func displayName(for code: String) -> String {
+        SpeechLanguageOption.allOptions.first(where: { $0.id == code })?.nativeName ?? code
+    }
+
+    public var body: some View {
+        NavigationStack {
+            List {
+                // Dedicated Priority Order Section: long-press & drag any row to reorder priority!
+                if !singleSelectMode && !selectedLocales.isEmpty {
+                    Section {
+                        ForEach(Array(selectedLocales.enumerated()), id: \.element) { index, code in
+                            HStack(spacing: 10) {
+                                Text("\(index + 1)")
+                                    .font(.caption2.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .frame(width: 22, height: 22)
+                                    .background(index == 0 ? Color.accentColor : Color.secondary.opacity(0.65), in: Circle())
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(displayName(for: code))
+                                        .font(.subheadline.weight(.medium))
+                                    Text(code)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if selectedLocales.count > 1 {
+                                    Button {
+                                        selectedLocales.removeAll { $0 == code }
+                                    } label: {
+                                        Image(systemName: "minus.circle.fill")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .onMove { from, to in
+                            selectedLocales.move(fromOffsets: from, toOffset: to)
+                        }
+                    } header: {
+                        Text(L("rescan.priority_header"))
+                    } footer: {
+                        Text(L("rescan.priority_hint"))
+                    }
+                }
+
+                Section(L("rescan.primary_langs")) {
+                    ForEach(SpeechLanguageOption.primaryOptions) { opt in
+                        languageRow(id: opt.id, title: opt.nativeName)
+                    }
+                }
+
+                Section(L("rescan.more_langs")) {
+                    ForEach(SpeechLanguageOption.additionalOptions) { opt in
+                        languageRow(id: opt.id, title: opt.nativeName)
+                    }
+                    ForEach(customLocales, id: \.self) { code in
+                        languageRow(id: code, title: code)
+                    }
+                }
+
+                Section(L("rescan.custom_section")) {
+                    HStack(spacing: 8) {
+                        TextField(L("rescan.custom_placeholder"), text: $customInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button(L("rescan.custom_add")) {
+                            addCustomLocale()
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(customInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if let customError {
+                        Text(customError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                if !singleSelectMode && !priorityConfigMode {
+                    Section(L("rescan.mode_section")) {
+                        if selectedLocales.count >= 2 {
+                            Toggle(L("rescan.mode_bilingual"), isOn: $bilingualChunkScan)
+                            Text(bilingualChunkScan ? L("rescan.mode_bilingual_desc") : L("rescan.mode_auto_best"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Toggle(L("rescan.clear_first"), isOn: $clearExistingFirst)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle(
+                singleSelectMode
+                    ? L("segment.change_lang")
+                    : (priorityConfigMode ? L("rescan.priority_header") : L("rescan.title"))
+            )
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("common.cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(
+                        (singleSelectMode || priorityConfigMode)
+                            ? L("common.done")
+                            : "\(L("rescan.start_btn")) (\(selectedLocales.count))"
+                    ) {
+                        onStartRescan(selectedLocales, bilingualChunkScan && selectedLocales.count >= 2, clearExistingFirst)
+                        dismiss()
+                    }
+                    .disabled(selectedLocales.isEmpty)
+                }
+            }
+        }
+    }
+
+    private func languageRow(id: String, title: String) -> some View {
+        let isSelected = selectedLocales.contains(id)
+        return Button {
+            if singleSelectMode {
+                selectedLocales = [id]
+                onStartRescan([id], false, false)
+                dismiss()
+                return
+            }
+            if isSelected {
+                if selectedLocales.count > 1 {
+                    selectedLocales.removeAll { $0 == id }
+                }
+            } else {
+                selectedLocales.append(id)
+            }
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .foregroundStyle(.primary)
+                    Text(id)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.tint)
+                } else {
+                    Image(systemName: "circle")
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func addCustomLocale() {
+        customError = nil
+        guard let normalized = SpeechLanguageOption.normalizedCustomLocale(customInput) else {
+            customError = "Invalid BCP-47 locale (e.g. es-MX, fr-FR, hi-IN)."
+            return
+        }
+        let allKnown = Set(SpeechLanguageOption.allOptions.map(\.id))
+        if !allKnown.contains(normalized) && !customLocales.contains(normalized) {
+            customLocales.append(normalized)
+        }
+        if singleSelectMode {
+            selectedLocales = [normalized]
+            onStartRescan([normalized], false, false)
+            dismiss()
+            return
+        }
+        if !selectedLocales.contains(normalized) {
+            selectedLocales.append(normalized)
+        }
+        customInput = ""
     }
 }

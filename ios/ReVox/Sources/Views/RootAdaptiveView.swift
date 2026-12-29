@@ -25,18 +25,21 @@ public struct RootAdaptiveView: View {
     @State private var stealthFaceMode: StealthFaceMode = .pureBlack
     @AppStorage("revox.uiLanguage") private var uiLanguageRaw: String = AppUILanguage.auto.rawValue
     @AppStorage("revox.speechLocale") private var speechLocaleRaw: String = SpeechLocaleChoice.auto.rawValue
+    @AppStorage("revox.customPriorityLocales") private var customPriorityLocalesRaw: String = ""
 
     @State private var librarySearchQuery: String = ""
     @State private var selectedAlbumSegment: Int = 0 // 0 = People, 1 = Places
     @State private var showSettingsSheetInSplit: Bool = false
     @State private var showAlbumsSheetInSplit: Bool = false
     @State private var showYouTubeImportSheet: Bool = false
+    @State private var showGlobalPriorityLanguagesSheet: Bool = false
     @State private var showCallSheet: Bool = false
     @State private var pausedByPhoneCall: Bool = false
     @State private var filterPersonId: String? = nil
     @State private var filterPlaceId: String? = nil
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
     @State private var pushedDetailSessionId: String? = nil
+    @State private var rescanTargetSession: RecordingSession? = nil
     @State private var listYtSeekTrigger: Int = 0
     @State private var listYtPlayTrigger: Int = 0
     @State private var listYtPauseTrigger: Int = 0
@@ -51,8 +54,32 @@ public struct RootAdaptiveView: View {
         SpeechLocaleChoice(rawValue: speechLocaleRaw) ?? .auto
     }
 
+    private var customPriorityLocales: [String] {
+        customPriorityLocalesRaw
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private var activePrioritizedLocales: [String] {
+        if speechChoice != .auto {
+            var list = [speechChoice.resolvedLocaleIdentifier(uiLanguage: uiLanguage)]
+            for loc in customPriorityLocales where !list.contains(loc) {
+                list.append(loc)
+            }
+            return list
+        }
+        if !customPriorityLocales.isEmpty {
+            return customPriorityLocales
+        }
+        return SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
+    }
+
     private var effectiveSpeechLocale: String {
-        speechChoice.resolvedLocaleIdentifier(uiLanguage: uiLanguage)
+        if speechChoice == .auto, let firstCustom = customPriorityLocales.first {
+            return firstCustom
+        }
+        return speechChoice.resolvedLocaleIdentifier(uiLanguage: uiLanguage)
     }
 
     private func L(_ key: String) -> String {
@@ -124,9 +151,9 @@ public struct RootAdaptiveView: View {
                             SessionDetailView(session: selected, recorder: recorder, store: store, passkeyManager: passkeyManager)
                         } else {
                             ContentUnavailableView(
-                                "Select a Recording",
+                                L("list.select_title"),
                                 systemImage: "waveform",
-                                description: Text("Tap the red button to start recording or select a saved session.")
+                                description: Text(L("list.select_desc"))
                             )
                         }
                     }
@@ -135,7 +162,7 @@ public struct RootAdaptiveView: View {
                             albumsContainerView
                                 .toolbar {
                                     ToolbarItem(placement: .confirmationAction) {
-                                        Button("Done") { showAlbumsSheetInSplit = false }
+                                        Button(L("common.done")) { showAlbumsSheetInSplit = false }
                                     }
                                 }
                         }
@@ -145,7 +172,7 @@ public struct RootAdaptiveView: View {
                             settingsContainerView
                                 .toolbar {
                                     ToolbarItem(placement: .confirmationAction) {
-                                        Button("Done") { showSettingsSheetInSplit = false }
+                                        Button(L("common.done")) { showSettingsSheetInSplit = false }
                                     }
                                 }
                         }
@@ -236,6 +263,42 @@ public struct RootAdaptiveView: View {
                 }
             }
         }
+        .sheet(item: $rescanTargetSession) { target in
+            RescanLanguageSheetView(
+                initialLocales: activePrioritizedLocales,
+                onStartRescan: { selectedLocales, bilingualMode, clearFirst in
+                    customPriorityLocalesRaw = selectedLocales.joined(separator: ",")
+                    runMultiLanguageRescanFromList(
+                        session: target,
+                        locales: selectedLocales,
+                        bilingualChunkScan: bilingualMode,
+                        clearFirst: clearFirst
+                    )
+                }
+            )
+        }
+        .sheet(isPresented: $showGlobalPriorityLanguagesSheet) {
+            RescanLanguageSheetView(
+                initialLocales: activePrioritizedLocales,
+                priorityConfigMode: true,
+                onStartRescan: { selectedLocales, _, _ in
+                    customPriorityLocalesRaw = selectedLocales.joined(separator: ",")
+                    if selectedLocales.count == 1, let exact = SpeechLocaleChoice(rawValue: selectedLocales[0]) {
+                        speechLocaleRaw = exact.rawValue
+                    } else {
+                        speechLocaleRaw = SpeechLocaleChoice.auto.rawValue
+                    }
+                    if let primary = selectedLocales.first, recorder.isRecording {
+                        recorder.transcriber.configureRecognizer(
+                            localeIdentifier: primary,
+                            autoDetect: selectedLocales.count > 1,
+                            candidateLocales: selectedLocales
+                        )
+                        recorder.transcriber.start(startTime: recorder.elapsed)
+                    }
+                }
+            )
+        }
         .fullScreenCover(isPresented: $isStealthPresented) {
             StealthBlackoutView(
                 elapsed: recorder.elapsed,
@@ -325,10 +388,10 @@ public struct RootAdaptiveView: View {
             Button {
                 showYouTubeImportSheet = true
             } label: {
-                Label("YouTube URL Test Input", systemImage: "play.rectangle.fill")
+                Label(L("yt.title"), systemImage: "play.rectangle.fill")
             }
         } label: {
-            Label("Import", systemImage: "plus.circle")
+            Label(L("common.import"), systemImage: "plus.circle")
         }
     }
 
@@ -340,7 +403,7 @@ public struct RootAdaptiveView: View {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Label("Downloading Speech Model (\(dl.locale))", systemImage: "arrow.down.circle.fill")
+                            Label("\(L("list.downloading_model")) (\(dl.locale))", systemImage: "arrow.down.circle.fill")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.tint)
                             Spacer()
@@ -373,7 +436,7 @@ public struct RootAdaptiveView: View {
                                 .background(Color.accentColor.opacity(0.16), in: Capsule())
                         }
                         Spacer()
-                        Button("Clear") {
+                        Button(L("common.clear")) {
                             filterPersonId = nil
                             filterPlaceId = nil
                         }
@@ -384,9 +447,9 @@ public struct RootAdaptiveView: View {
 
             if filteredSessions.isEmpty {
                 ContentUnavailableView(
-                    "No Recordings",
+                    L("list.empty_title"),
                     systemImage: "waveform",
-                    description: Text(librarySearchQuery.isEmpty ? "Tap the red record button below to capture your first recording." : "No recordings matched \"\(librarySearchQuery)\".")
+                    description: Text(L("list.empty_desc"))
                 )
             } else {
                 Section {
@@ -401,13 +464,13 @@ public struct RootAdaptiveView: View {
                                     }
                                     store.delete(id: session.id)
                                 } label: {
-                                    Label("Delete", systemImage: "trash")
+                                    Label(L("common.delete"), systemImage: "trash")
                                 }
 
                                 Button {
                                     clearAndRescanFromList(session)
                                 } label: {
-                                    Label("Re-Scan", systemImage: "arrow.counterclockwise")
+                                    Label(L("list.rescan"), systemImage: "arrow.counterclockwise")
                                 }
                                 .tint(Color(red: 0.16, green: 0.62, blue: 0.56))
                             }
@@ -415,7 +478,7 @@ public struct RootAdaptiveView: View {
                                 Button {
                                     clearAndRescanFromList(session)
                                 } label: {
-                                    Label("Clear Transcript & Re-Scan", systemImage: "arrow.counterclockwise")
+                                    Label(L("list.clear_rescan"), systemImage: "arrow.counterclockwise")
                                 }
                                 Button(role: .destructive) {
                                     if recorder.playingSessionId == session.id {
@@ -424,7 +487,7 @@ public struct RootAdaptiveView: View {
                                     }
                                     store.delete(id: session.id)
                                 } label: {
-                                    Label("Delete Recording", systemImage: "trash")
+                                    Label(L("list.delete_recording"), systemImage: "trash")
                                 }
                             }
                     }
@@ -506,11 +569,54 @@ public struct RootAdaptiveView: View {
             if session.youtubeVideoId != nil { listYtPauseTrigger += 1 }
             recorder.stopPlayback()
         }
-        store.clearTranscriptForRescan(sessionId: session.id)
-        if session.audioFileName != nil {
-            schedulePostRecordingRefinement(for: session)
+        rescanTargetSession = session
+    }
+
+    private func runMultiLanguageRescanFromList(
+        session: RecordingSession,
+        locales: [String],
+        bilingualChunkScan: Bool,
+        clearFirst: Bool
+    ) {
+        if clearFirst {
+            store.clearTranscriptForRescan(sessionId: session.id)
+        }
+        if let fileName = session.audioFileName {
+            let fileURL = recorder.audioDirectoryURL().appendingPathComponent(fileName)
+            guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+            store.refiningSessionIds.insert(session.id)
+            store.setProgress(
+                sessionId: session.id,
+                label: "\(L("detail.retranscribe")) (\(locales.joined(separator: ", ")))",
+                fraction: 0.05
+            )
+            Task {
+                defer {
+                    store.refiningSessionIds.remove(session.id)
+                    store.clearProgress(sessionId: session.id)
+                }
+                _ = await recorder.transcriber.requestAuthorization()
+                let result = await SpeechTranscriber.transcribeFileMultiLanguage(
+                    url: fileURL,
+                    selectedLocales: locales,
+                    bilingualChunkScan: bilingualChunkScan,
+                    activitySamples: session.activitySamples,
+                    speakers: session.speakers,
+                    onStageProgress: { label, frac in
+                        store.setProgress(sessionId: session.id, label: label, fraction: frac)
+                    }
+                )
+                if !result.segments.isEmpty {
+                    store.replaceTranscript(
+                        sessionId: session.id,
+                        segments: result.segments,
+                        localeIdentifier: result.detectedLocale
+                    )
+                    server.broadcastSnapshot()
+                }
+            }
         } else if session.youtubeVideoId != nil {
-            // Open Details so user can seek anywhere and press Play to scan fresh via ReplayKit .audioApp
+            // Open Details so user can seek & play with ReplayKit .audioApp
             pushedDetailSessionId = session.id
         }
     }
@@ -643,7 +749,7 @@ public struct RootAdaptiveView: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.white)
                             if let est = seg.voiceEstimate {
-                                Text(est.shortLabel)
+                                Text(ReVoxL10n.voiceLabel(est, language: uiLanguage))
                                     .font(.caption2)
                                     .foregroundStyle(Color.white.opacity(0.68))
                             }
@@ -662,7 +768,7 @@ public struct RootAdaptiveView: View {
                         }
                     }
 
-                    Text(activeSeg?.text ?? "No transcript yet — open Details to transcribe.")
+                    Text(activeSeg?.text ?? L("list.no_transcript_yet"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.white)
                         .lineLimit(3)
@@ -701,7 +807,7 @@ public struct RootAdaptiveView: View {
                     Button {
                         openSessionDetails(session, isSplitView: isSplitView)
                     } label: {
-                        Label("Details", systemImage: "arrow.up.right.square")
+                        Label(L("common.details"), systemImage: "arrow.up.right.square")
                             .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.bordered)
@@ -765,7 +871,7 @@ public struct RootAdaptiveView: View {
                             Image(systemName: coverage == 0 ? "waveform.badge.magnifyingglass" : "waveform")
                                 .font(.caption2)
                                 .foregroundStyle(Color(red: 0.16, green: 0.62, blue: 0.56))
-                            Text(coverage == 0 ? "Not scanned yet · Play to transcribe" : "YouTube transcript scanned \(Int((coverage * 100).rounded()))%")
+                            Text(coverage == 0 ? L("list.not_scanned") : "\(L("list.yt_scanned")) \(Int((coverage * 100).rounded()))%")
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(.secondary)
                             Spacer()
@@ -847,6 +953,9 @@ public struct RootAdaptiveView: View {
                             ForEach(SpeechLocaleChoice.allCases) { choice in
                                 Button {
                                     speechLocaleRaw = choice.rawValue
+                                    if choice != .auto {
+                                        customPriorityLocalesRaw = choice.rawValue
+                                    }
                                 } label: {
                                     let suffix = choice == .auto ? " → \(effectiveSpeechLocale)" : ""
                                     if speechChoice == choice {
@@ -855,6 +964,11 @@ public struct RootAdaptiveView: View {
                                         Text("\(choice.displayName)\(suffix)")
                                     }
                                 }
+                            }
+                            Button {
+                                showGlobalPriorityLanguagesSheet = true
+                            } label: {
+                                Label(L("rescan.add_or_reorder"), systemImage: "line.3.horizontal.decrease.circle")
                             }
                         }
                         Section(L("record.ui_lang")) {
@@ -950,13 +1064,22 @@ public struct RootAdaptiveView: View {
                         .font(.subheadline.weight(.semibold))
                 }
                 Spacer()
-                HStack(spacing: 6) {
-                    Text(speechChoice == .auto ? "Auto · \(recorder.transcriber.localeIdentifier)" : recorder.transcriber.localeIdentifier)
-                        .font(.caption.monospacedDigit())
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color(.secondarySystemFill), in: Capsule())
+                Button {
+                    showGlobalPriorityLanguagesSheet = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "globe")
+                            .font(.caption2)
+                        Text(speechChoice == .auto ? "Auto · \(recorder.transcriber.localeIdentifier)" : recorder.transcriber.localeIdentifier)
+                            .font(.caption.monospacedDigit())
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color(.secondarySystemFill), in: Capsule())
                 }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 20)
             .padding(.top, 14)
@@ -969,7 +1092,7 @@ public struct RootAdaptiveView: View {
                     .lineLimit(1)
 
                 HStack(spacing: 8) {
-                    Text(recorder.currentActivity.label)
+                    Text(ReVoxL10n.activityLabel(recorder.currentActivity, language: uiLanguage))
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
@@ -982,7 +1105,7 @@ public struct RootAdaptiveView: View {
 
                     if !recorder.liveSpeakers.isEmpty {
                         ForEach(recorder.liveSpeakers.prefix(4)) { spk in
-                            Text("\(spk.id)·\(spk.voiceEstimate.shortLabel)")
+                            Text("\(spk.id)·\(ReVoxL10n.voiceLabel(spk.voiceEstimate, language: uiLanguage))")
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
@@ -1019,8 +1142,8 @@ public struct RootAdaptiveView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
-                            if recorder.liveSegments.isEmpty && recorder.transcriber.livePartialText.isEmpty {
-                                Text("Speak naturally — live captions appear here while audio records safely in the background or dark screen.")
+                            if recorder.liveSegments.isEmpty && recorder.livePartialTranscript.isEmpty {
+                                Text(L("list.live_placeholder"))
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                                     .padding(.top, 8)
@@ -1035,8 +1158,8 @@ public struct RootAdaptiveView: View {
                                     }
                                     .id(seg.id)
                                 }
-                                if !recorder.transcriber.livePartialText.isEmpty {
-                                    Text(recorder.transcriber.livePartialText)
+                                if !recorder.livePartialTranscript.isEmpty {
+                                    Text("\(recorder.livePartialTranscript) ▍")
                                         .font(.title3.weight(.medium))
                                         .foregroundStyle(.primary)
                                         .id("live-partial")
@@ -1045,8 +1168,13 @@ public struct RootAdaptiveView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .onChange(of: recorder.transcriber.livePartialText) { _, _ in
-                        withAnimation { proxy.scrollTo("live-partial", anchor: .bottom) }
+                    .onChange(of: recorder.livePartialTranscript) { _, _ in
+                        proxy.scrollTo("live-partial", anchor: .bottom)
+                    }
+                    .onChange(of: recorder.liveSegments.count) { _, _ in
+                        if let lastId = recorder.liveSegments.last?.id {
+                            proxy.scrollTo(recorder.livePartialTranscript.isEmpty ? AnyHashable(lastId) : AnyHashable("live-partial"), anchor: .bottom)
+                        }
                     }
                 }
             }
@@ -1102,7 +1230,7 @@ public struct RootAdaptiveView: View {
                             .foregroundStyle(.white)
                             .frame(width: 52, height: 52)
                             .background(Color(red: 0.84, green: 0.23, blue: 0.18), in: Circle())
-                        Text("Done")
+                        Text(L("common.done"))
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
@@ -1142,7 +1270,7 @@ public struct RootAdaptiveView: View {
             }
             if isModalSheet {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Hide") {
+                    Button(L("common.hide")) {
                         isLiveStudioSheetPresented = false
                     }
                 }
@@ -1202,11 +1330,11 @@ public struct RootAdaptiveView: View {
         sourceKind: RecordingSourceKind = .microphone,
         lockWithPasskey: Bool = false
     ) async {
-        let candidates = SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
+        let candidates = activePrioritizedLocales
         await recorder.startRecording(
             title: title,
             localeIdentifier: effectiveSpeechLocale,
-            autoDetectLanguage: speechChoice == .auto,
+            autoDetectLanguage: speechChoice == .auto || candidates.count > 1,
             candidateLocales: candidates,
             sourceKind: sourceKind,
             lockWithPasskey: lockWithPasskey,
@@ -1240,10 +1368,8 @@ public struct RootAdaptiveView: View {
         let fileURL = recorder.audioDirectoryURL().appendingPathComponent(fileName)
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
 
-        let shouldAutoDetect = (speechChoice == .auto)
-        let preferredLocales = shouldAutoDetect
-            ? SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
-            : [effectiveSpeechLocale]
+        let shouldAutoDetect = (speechChoice == .auto || activePrioritizedLocales.count > 1)
+        let preferredLocales = activePrioritizedLocales
 
         store.refiningSessionIds.insert(session.id)
         store.setProgress(

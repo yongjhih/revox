@@ -5,9 +5,13 @@ public struct PeopleDirectoryView: View {
     @ObservedObject var recorder: AudioRecorderEngine
     @ObservedObject var passkeyManager: PasskeyAccessManager
 
+    @AppStorage("revox.uiLanguage") private var uiLanguageRaw: String = AppUILanguage.auto.rawValue
     @State private var searchQuery: String = ""
     @State private var renamingPerson: VoicePerson?
     @State private var draftName: String = ""
+
+    private var uiLanguage: AppUILanguage { AppUILanguage(rawValue: uiLanguageRaw) ?? .auto }
+    private func L(_ key: String) -> String { ReVoxL10n.text(key, language: uiLanguage) }
 
     private var filteredPeople: [VoicePerson] {
         VoicePersonRegistry.searchPeople(query: searchQuery, in: store.voicePeople)
@@ -17,12 +21,12 @@ public struct PeopleDirectoryView: View {
         List {
             if filteredPeople.isEmpty {
                 ContentUnavailableView(
-                    "No Matching Voice Profiles",
+                    L("people.empty_title"),
                     systemImage: "person.2.slash",
-                    description: Text(searchQuery.isEmpty ? "Record conversations with multiple speakers to automatically group voices across recordings." : "No people matched \"\(searchQuery)\".")
+                    description: Text(L("people.empty_desc"))
                 )
             } else {
-                Section("Cross-Recording Voice Profiles (\(filteredPeople.count))") {
+                Section("\(L("people.section")) (\(filteredPeople.count))") {
                     ForEach(filteredPeople) { person in
                         NavigationLink {
                             PersonRecordingsDetailView(
@@ -39,7 +43,7 @@ public struct PeopleDirectoryView: View {
                                 renamingPerson = person
                                 draftName = person.name
                             } label: {
-                                Label("Rename", systemImage: "pencil")
+                                Label(L("common.rename"), systemImage: "pencil")
                             }
                             .tint(.accentColor)
                         }
@@ -48,22 +52,22 @@ public struct PeopleDirectoryView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("People")
-        .searchable(text: $searchQuery, prompt: "Search person, P1, 男聲, 女聲...")
-        .alert("Rename Voice Profile", isPresented: Binding(
+        .navigationTitle(L("tab.people"))
+        .searchable(text: $searchQuery, prompt: L("people.search"))
+        .alert(L("people.rename_title"), isPresented: Binding(
             get: { renamingPerson != nil },
             set: { if !$0 { renamingPerson = nil } }
         )) {
-            TextField("Name (e.g. Alex)", text: $draftName)
-            Button("Cancel", role: .cancel) { renamingPerson = nil }
-            Button("Save") {
+            TextField(L("common.rename"), text: $draftName)
+            Button(L("common.cancel"), role: .cancel) { renamingPerson = nil }
+            Button(L("common.save")) {
                 if let person = renamingPerson {
                     store.renamePerson(personId: person.id, newName: draftName)
                 }
                 renamingPerson = nil
             }
         } message: {
-            Text("This name updates across every recording where this voice appears.")
+            Text(L("people.rename_msg"))
         }
     }
 
@@ -79,14 +83,14 @@ public struct PeopleDirectoryView: View {
                 HStack(spacing: 6) {
                     Text(person.name)
                         .font(.headline)
-                    Text(person.voiceEstimate.shortLabel)
+                    Text(ReVoxL10n.voiceLabel(person.voiceEstimate, language: uiLanguage))
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(badgeColor(for: person.voiceEstimate).opacity(0.16), in: Capsule())
                 }
                 HStack(spacing: 8) {
-                    Text("\(person.sessionCount) 場錄音")
+                    Text("\(person.sessionCount) \(L("people.sessions_unit"))")
                     Text("·")
                     Text("~\(Int(person.meanPitchHz)) Hz")
                         .monospacedDigit()
@@ -116,8 +120,12 @@ public struct PersonRecordingsDetailView: View {
     @ObservedObject var recorder: AudioRecorderEngine
     @ObservedObject var passkeyManager: PasskeyAccessManager
 
+    @AppStorage("revox.uiLanguage") private var uiLanguageRaw: String = AppUILanguage.auto.rawValue
     @State private var showRenameAlert = false
     @State private var draftName: String = ""
+
+    private var uiLanguage: AppUILanguage { AppUILanguage(rawValue: uiLanguageRaw) ?? .auto }
+    private func L(_ key: String) -> String { ReVoxL10n.text(key, language: uiLanguage) }
 
     private var livePerson: VoicePerson {
         store.voicePeople.first(where: { $0.id == person.id }) ?? person
@@ -129,14 +137,14 @@ public struct PersonRecordingsDetailView: View {
 
     public var body: some View {
         List {
-            Section("Voiceprint Summary") {
-                LabeledContent("Voice Estimate", value: livePerson.voiceEstimate.shortLabel)
-                LabeledContent("Average Pitch", value: "~\(Int(livePerson.meanPitchHz)) Hz")
-                LabeledContent("Appearances", value: "\(livePerson.sessionCount) recordings")
-                LabeledContent("Total Speaking Time", value: TimecodeFormatter.format(livePerson.totalSpeakingSeconds))
+            Section(L("people.summary")) {
+                LabeledContent(L("people.voice_est"), value: ReVoxL10n.voiceLabel(livePerson.voiceEstimate, language: uiLanguage))
+                LabeledContent(L("people.avg_pitch"), value: "~\(Int(livePerson.meanPitchHz)) Hz")
+                LabeledContent(L("people.appearances"), value: "\(livePerson.sessionCount) \(L("people.sessions_unit"))")
+                LabeledContent(L("people.total_time"), value: TimecodeFormatter.format(livePerson.totalSpeakingSeconds))
             }
 
-            Section("Recordings Featuring \(livePerson.name)") {
+            Section("\(L("people.recordings_of")) \(livePerson.name)") {
                 ForEach(matches) { match in
                     if let session = store.sessions.first(where: { $0.id == match.sessionId }) {
                         NavigationLink {
@@ -166,7 +174,7 @@ public struct PersonRecordingsDetailView: View {
                                 HStack(spacing: 10) {
                                     Text("Speaker \(match.speakerId)")
                                         .foregroundStyle(.tint)
-                                    Text("First spoke at \(TimecodeFormatter.format(match.firstTimestamp))")
+                                    Text("\(L("people.first_spoke")) \(TimecodeFormatter.format(match.firstTimestamp))")
                                         .monospacedDigit()
                                     Spacer()
                                     Text("\(Int(match.speakingSeconds))s")
@@ -185,20 +193,20 @@ public struct PersonRecordingsDetailView: View {
         .navigationTitle(livePerson.name)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Rename") {
+                Button(L("common.rename")) {
                     draftName = livePerson.name
                     showRenameAlert = true
                 }
             }
         }
-        .alert("Rename \(livePerson.name)", isPresented: $showRenameAlert) {
-            TextField("Name (e.g. Alex)", text: $draftName)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") {
+        .alert("\(L("common.rename")) \(livePerson.name)", isPresented: $showRenameAlert) {
+            TextField(L("common.rename"), text: $draftName)
+            Button(L("common.cancel"), role: .cancel) {}
+            Button(L("common.save")) {
                 store.renamePerson(personId: livePerson.id, newName: draftName)
             }
         } message: {
-            Text("Updates this person's label across all recordings.")
+            Text(L("people.rename_msg"))
         }
     }
 }
