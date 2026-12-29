@@ -27,43 +27,47 @@ export interface YouTubePreset {
 export const YOUTUBE_TEST_PRESETS: YouTubePreset[] = [
   {
     id: "yt-google-io",
-    label: "Google Keynote (Google I/O '24) — Real Excerpt",
+    label: "Google Keynote (Google I/O '24) — Official CC",
     url: "https://www.youtube.com/watch?v=XEzRZ35urlk&t=107s",
     title: "Google Keynote (Google I/O ‘24)",
     channel: "Google",
-    duration: 240,
+    duration: 185,
     sampleTranscript: `0:00 [Cheers and Applause]
 0:01 >>WOMAN: Google's ambitions in artificial intelligence.
 0:03 >>MAN: Google launches Gemini, the generative AI. And it's completely changing the way we work.
 1:47 >>SUNDAR PICHAI: Hi, everyone. Good morning. Welcome to Google I/O. It's great to have all of you with us.
 2:00 >>SUNDAR PICHAI: We have a few thousand developers with us here today at Shoreline. Millions more are joining virtually around the world. Thanks to everyone for being here.
-2:18 [Cheers and Applause]`,
+2:16 >>SUNDAR PICHAI: At Google, though, we are fully in our Gemini era.`,
+  },
+  {
+    id: "yt-gemini-demo",
+    label: "Hands-on with Gemini — Official CC",
+    url: "https://www.youtube.com/watch?v=UIZAiXYceBI&t=17s",
+    title: "Hands-on with Gemini: Interacting with multimodal AI",
+    channel: "Google",
+    duration: 75,
+    sampleTranscript: `0:17 >>MAN: All right. Testing Gemini. Here we go. Tell me what you see.
+0:22 >>GEMINI: I see you placing a piece of paper on the table.
+0:26 >>GEMINI: I see a squiggly line.
+0:29 >>MAN: What about now?
+0:30 >>GEMINI: The contour lines are smooth and flowing with no sharp angles or jagged edges.
+0:36 >>GEMINI: It looks like a bird to me.
+0:38 >>MAN: Hmm, what if I add this?
+0:41 >>GEMINI: The bird is swimming in the water. It has a long neck and beak. It is a duck.`,
   },
   {
     id: "yt-ted-talk",
-    label: "TED Talk — Clean Single-Speaker Speech",
-    url: "https://www.youtube.com/watch?v=8S0FDjFBj8o",
-    title: "Public Speaking Cadence Test (YouTube)",
-    channel: "TED",
-    duration: 165,
-    sampleTranscript: `0:06 Speaker A: Good evening. Notice how natural pauses between ideas create clear quiet floors on the acoustic timeline.
-0:38 [Audience reaction and room ambiance]
-0:46 Speaker A: When you toggle Skip Silence during playback, ReVox jumps cleanly from one spoken phrase straight to the next.
-1:24 Speaker A: You can also lock sensitive interview recordings individually with a Passkey before anyone can listen.
-2:02 [Closing applause]`,
-  },
-  {
-    id: "yt-podcast-bilingual",
-    label: "Bilingual zh-TW / EN Interview Test",
-    url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-    title: "Bilingual Podcast Voiceprint Test (YouTube)",
-    channel: "Test Input",
-    duration: 150,
-    sampleTranscript: `0:05 Speaker A: 大家好，今天用這段 YouTube 測試輸入來驗證 ReVox 的時間軸同步跳轉與男女聲線分類。
-0:32 Speaker B: 沒錯，點選下方任何一句逐字稿，上方的 YouTube 播放器就會直接跳到對應的秒數開始播放。
-1:04 [Background music transition]
-1:12 Speaker A: 我們也可以把這個測試檔案標記成 Passkey 保護，或讓 AI 透過 MCP 工具來搜尋關鍵字。
-1:48 Speaker B: 跨錄音的人聲歸納也會把同一位講者在多段測試影片中的發言自動整理在一起。`,
+    label: "TEDx: How to sound smart (Will Stephen) — Official CC",
+    url: "https://www.youtube.com/watch?v=8S0FDjFBj8o&t=19s",
+    title: "How to sound smart in your TEDx Talk | Will Stephen",
+    channel: "TEDx Talks",
+    duration: 145,
+    sampleTranscript: `0:19 >>WILL STEPHEN: Hear that? That's nothing.
+0:24 >>WILL STEPHEN: Which is what I, as a speaker at today's conference, have for you all.
+0:30 >>WILL STEPHEN: I have nothing. Nada. Zip. Zilch. Zippo.
+1:02 >>WILL STEPHEN: Now, I'm going to get started with the opening. I'm going to make a lot of hand gestures.
+1:23 >>WILL STEPHEN: Now, I'm gonna react to that and act like I'm telling you a personal anecdote.
+1:45 >>WILL STEPHEN: And now I'm going to bring it to a broader point.`,
   },
 ]
 

@@ -46,7 +46,10 @@ public final class RecordingStore: ObservableObject {
             let legacyFakeMarkers = [
                 "You can also lock sensitive interview recordings individually with a Passkey before anyone can listen.",
                 "Notice how natural pauses between ideas create clear quiet floors",
-                "今天用這段 YouTube 測試輸入來驗證 ReVox"
+                "When you scrub across a long keynote or meeting",
+                "We also track speaker transitions automatically",
+                "今天用這段 YouTube 測試輸入來驗證 ReVox",
+                "YouTube test input loaded ("
             ]
             rawSessions = decoded.map { session in
                 guard session.sourceKind == .youtube else { return session }
@@ -56,6 +59,7 @@ public final class RecordingStore: ObservableObject {
                 guard hasFakeCopy else { return session }
                 var cleaned = session
                 cleaned.transcript = []
+                cleaned.speakers = []
                 return cleaned
             }
         } else {
