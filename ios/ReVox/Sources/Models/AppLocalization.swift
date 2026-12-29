@@ -33,6 +33,16 @@ public enum AppUILanguage: String, Codable, CaseIterable, Identifiable, Sendable
         }
     }
 
+    public var locale: Locale {
+        switch resolved() {
+        case .zhTW: return Locale(identifier: "zh_Hant_TW")
+        case .zhCN: return Locale(identifier: "zh_Hans_CN")
+        case .ja: return Locale(identifier: "ja_JP")
+        case .ko: return Locale(identifier: "ko_KR")
+        case .en, .auto: return Locale(identifier: "en_US")
+        }
+    }
+
     /// Resolves `auto` from system preferred languages (e.g. `Locale.preferredLanguages`).
     public func resolved(preferredLanguages: [String] = Locale.preferredLanguages) -> AppUILanguage {
         guard self == .auto else { return self }

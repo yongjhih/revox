@@ -600,6 +600,47 @@ public enum TimecodeFormatter {
         }
         return String(format: "%02d:%02d", mins, secs)
     }
+
+    /// Compact human-friendly duration label: `10s`, `45s`, `1m`, `2m 45s`, `1h 05m`.
+    public static func formatCompactDuration(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        if total < 60 {
+            return "\(total)s"
+        }
+        let hours = total / 3600
+        let mins = (total % 3600) / 60
+        let secs = total % 60
+        if hours > 0 {
+            return mins > 0 ? String(format: "%dh %02dm", hours, mins) : "\(hours)h"
+        }
+        return secs > 0 ? "\(mins)m \(secs)s" : "\(mins)m"
+    }
+
+    /// Combines relative date/time (e.g. "5 min ago", "昨天") with explicit date & time (e.g. "12月29日 14:02").
+    public static func formatRelativeAndExactDate(
+        _ date: Date,
+        relativeTo now: Date = Date(),
+        locale: Locale = .current
+    ) -> String {
+        let relFormatter = RelativeDateTimeFormatter()
+        relFormatter.locale = locale
+        relFormatter.unitsStyle = .short
+        relFormatter.dateTimeStyle = .named
+        let delta = date.timeIntervalSince(now)
+        let relative: String
+        if abs(delta) < 45 {
+            relative = relFormatter.localizedString(fromTimeInterval: 0)
+        } else {
+            relative = relFormatter.localizedString(for: date, relativeTo: now)
+        }
+
+        let exactFormatter = DateFormatter()
+        exactFormatter.locale = locale
+        let sameYear = Calendar.current.component(.year, from: date) == Calendar.current.component(.year, from: now)
+        exactFormatter.setLocalizedDateFormatFromTemplate(sameYear ? "MMMd HH:mm" : "yMMMd HH:mm")
+        let exact = exactFormatter.string(from: date)
+        return "\(relative) · \(exact)"
+    }
 }
 
 /// Pure geometric helper for interactive pinch-to-zoom & pan on the acoustic waveform timeline.

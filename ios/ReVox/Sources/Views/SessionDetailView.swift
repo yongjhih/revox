@@ -460,7 +460,7 @@ public struct SessionDetailView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "calendar")
                                     .font(.caption2)
-                                Text(session.createdAt, format: .dateTime.month(.abbreviated).day().hour().minute())
+                                Text(TimecodeFormatter.formatRelativeAndExactDate(session.createdAt, locale: uiLanguage.locale))
                                     .monospacedDigit()
                             }
                             .foregroundStyle(.secondary)
@@ -471,7 +471,7 @@ public struct SessionDetailView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "clock")
                                     .font(.caption2)
-                                Text(TimecodeFormatter.format(session.duration))
+                                Text(TimecodeFormatter.formatCompactDuration(session.duration))
                                     .monospacedDigit()
                             }
                             .foregroundStyle(.secondary)

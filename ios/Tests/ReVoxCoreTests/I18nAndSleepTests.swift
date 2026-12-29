@@ -329,5 +329,21 @@ final class I18nAndSleepTests: XCTestCase {
         XCTAssertEqual(candidates.count, 1)
         XCTAssertEqual(candidates[0].segment.id, mixedHistory[0].id)
         XCTAssertEqual(candidates[0].candidateLocales.first, "en-US")
+
+        // Compact duration & relative+exact date formatting
+        XCTAssertEqual(TimecodeFormatter.formatCompactDuration(0), "0s")
+        XCTAssertEqual(TimecodeFormatter.formatCompactDuration(10.2), "10s")
+        XCTAssertEqual(TimecodeFormatter.formatCompactDuration(60), "1m")
+        XCTAssertEqual(TimecodeFormatter.formatCompactDuration(165), "2m 45s")
+        XCTAssertEqual(TimecodeFormatter.formatCompactDuration(3660), "1h 01m")
+
+        let now = Date(timeIntervalSince1970: 1_798_524_000)
+        let fiveMinAgo = now.addingTimeInterval(-300)
+        let enLabel = TimecodeFormatter.formatRelativeAndExactDate(fiveMinAgo, relativeTo: now, locale: Locale(identifier: "en_US"))
+        let zhLabel = TimecodeFormatter.formatRelativeAndExactDate(fiveMinAgo, relativeTo: now, locale: Locale(identifier: "zh_Hant_TW"))
+        XCTAssertTrue(enLabel.contains("·"))
+        XCTAssertTrue(enLabel.contains("5"))
+        XCTAssertTrue(zhLabel.contains("·"))
+        XCTAssertTrue(zhLabel.contains("5"))
     }
 }

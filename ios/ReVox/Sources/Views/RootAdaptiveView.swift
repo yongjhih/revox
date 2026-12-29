@@ -659,36 +659,40 @@ public struct RootAdaptiveView: View {
                             .lineLimit(1)
                         Spacer()
                         Text(isActiveRow
-                             ? "\(TimecodeFormatter.format(currentTime)) / \(TimecodeFormatter.format(session.duration))"
-                             : TimecodeFormatter.format(session.duration))
-                            .font(.caption.monospacedDigit())
+                             ? "\(TimecodeFormatter.formatCompactDuration(currentTime)) / \(TimecodeFormatter.formatCompactDuration(session.duration))"
+                             : TimecodeFormatter.formatCompactDuration(session.duration))
+                            .font(.caption.monospacedDigit().weight(.medium))
                             .foregroundStyle(isActiveRow ? Color.accentColor : .secondary)
                     }
 
-                    HStack(spacing: 6) {
-                        Text(session.createdAt, style: .date)
-                            .foregroundStyle(.secondary)
-                        if !session.speakers.isEmpty {
-                            Text("·")
-                                .foregroundStyle(.secondary)
-                            HStack(spacing: -5) {
-                                ForEach(session.speakers.prefix(3)) { spk in
-                                    SpeakerAvatarView(speaker: spk, size: 16)
-                                        .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 1))
+                    // Clear Relative + Exact Date & Time line (never truncated by speaker/location pills)
+                    Text(TimecodeFormatter.formatRelativeAndExactDate(session.createdAt, locale: uiLanguage.locale))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    if !session.speakers.isEmpty || session.location != nil {
+                        HStack(spacing: 6) {
+                            if !session.speakers.isEmpty {
+                                HStack(spacing: -5) {
+                                    ForEach(session.speakers.prefix(3)) { spk in
+                                        SpeakerAvatarView(speaker: spk, size: 16)
+                                            .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 1))
+                                    }
                                 }
+                                Text(session.participantSummary.conciseLabel)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
-                            Text(session.participantSummary.conciseLabel)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if let loc = session.location {
+                                Label(loc.placeName, systemImage: "mappin")
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
-                        Spacer()
-                        if let loc = session.location {
-                            Label(loc.placeName, systemImage: "mappin")
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
+                        .font(.caption2)
                     }
-                    .font(.caption)
                 }
                 .contentShape(Rectangle())
                 .onTapGesture {
