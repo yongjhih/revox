@@ -8,10 +8,15 @@ public struct SessionDetailView: View {
     @ObservedObject var passkeyManager: PasskeyAccessManager
 
     @AppStorage("revox.uiLanguage") private var uiLanguageRaw: String = AppUILanguage.auto.rawValue
+    @AppStorage("revox.speechLocale") private var speechLocaleRaw: String = SpeechLocaleChoice.auto.rawValue
     @State private var searchQuery: String = ""
 
     private var uiLanguage: AppUILanguage {
         AppUILanguage(rawValue: uiLanguageRaw) ?? .auto
+    }
+
+    private var speechChoice: SpeechLocaleChoice {
+        SpeechLocaleChoice(rawValue: speechLocaleRaw) ?? .auto
     }
 
     private func L(_ key: String) -> String {
@@ -29,6 +34,8 @@ public struct SessionDetailView: View {
     @State private var showCCSubtitles: Bool = true
     @State private var ytSeekTrigger: Int = 0
     @State private var showYouTubeVideo: Bool = true
+    @State private var isCapturingYouTube: Bool = false
+    @State private var ytCaptureStartOffset: Double = 0
 
     private var activeCaptionIndex: Int? {
         if let exact = session.transcript.firstIndex(where: {
@@ -81,6 +88,7 @@ public struct SessionDetailView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle(session.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
@@ -331,7 +339,7 @@ public struct SessionDetailView: View {
                                 videoId: videoId,
                                 seekTrigger: ytSeekTrigger,
                                 seekSeconds: activePlaybackTime,
-                                isPlaying: isPlayingThisSession,
+                                isPlaying: isCapturingYouTube || isPlayingThisSession,
                                 onTimeUpdate: { time, playing in
                                     recorder.syncExternalPlaybackTime(time, isPlaying: playing, for: session)
                                 }
@@ -339,14 +347,45 @@ public struct SessionDetailView: View {
                             .frame(height: 205)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
+
+                        // Real in-app Live Listen & Transcribe button for YouTube test input
+                        HStack(spacing: 10) {
+                            Button {
+                                if isCapturingYouTube {
+                                    stopYouTubeLiveCapture()
+                                } else {
+                                    startYouTubeLiveCapture()
+                                }
+                            } label: {
+                                Label(
+                                    isCapturingYouTube ? "Stop & Refine (\(TimecodeFormatter.format(recorder.elapsed)))" : "Listen & Transcribe Video",
+                                    systemImage: isCapturingYouTube ? "stop.circle.fill" : "mic.circle.fill"
+                                )
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(isCapturingYouTube ? Color(red: 0.84, green: 0.23, blue: 0.18) : Color.accentColor)
+                        }
+
+                        if isCapturingYouTube {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(Color(red: 0.84, green: 0.23, blue: 0.18))
+                                    .frame(width: 8, height: 8)
+                                Text("Listening via mic (\(recorder.transcriber.activeEngineLabel) · \(recorder.transcriber.localeIdentifier)) — turn speaker volume up to compare against YouTube CC above.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
 
-                // Synchronized CC Subtitle Stage (like YouTube / Apple TV live captions; transcript list below stays clickable)
-                if !session.transcript.isEmpty {
+                // Synchronized CC Subtitle Stage (shows live ASR directly while capturing YouTube, or synced CC during playback)
+                if isCapturingYouTube || !session.transcript.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Label(L("cc.label"), systemImage: "captions.bubble.fill")
+                            Label(isCapturingYouTube ? "ReVox Live ASR" : L("cc.label"), systemImage: "captions.bubble.fill")
                                 .font(.subheadline.weight(.semibold))
                             Spacer()
                             Button {
@@ -366,10 +405,24 @@ public struct SessionDetailView: View {
                             let activeIdx = activeCaptionIndex
                             let activeSeg = activeIdx.map { session.transcript[$0] }
                             let nextSeg = activeIdx.flatMap { ($0 + 1) < session.transcript.count ? session.transcript[$0 + 1] : nil }
+                            let liveCaptionText: String = {
+                                if !recorder.transcriber.livePartialText.isEmpty {
+                                    return recorder.transcriber.livePartialText
+                                }
+                                return recorder.liveSegments.last?.text ?? "Listening to YouTube audio..."
+                            }()
 
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 8) {
-                                    if let seg = activeSeg {
+                                    if isCapturingYouTube {
+                                        Text("LIVE · \(recorder.transcriber.localeIdentifier)")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(Color(red: 0.95, green: 0.42, blue: 0.36))
+                                        Spacer()
+                                        Text(TimecodeFormatter.format(ytCaptureStartOffset + recorder.elapsed, showTenths: true))
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(Color.white.opacity(0.65))
+                                    } else if let seg = activeSeg {
                                         if let spkId = seg.speakerId {
                                             Text(spkId)
                                                 .font(.caption2.weight(.bold))
@@ -400,13 +453,13 @@ public struct SessionDetailView: View {
                                     }
                                 }
 
-                                Text(activeSeg?.text ?? L("cc.waiting"))
+                                Text(isCapturingYouTube ? liveCaptionText : (activeSeg?.text ?? L("cc.waiting")))
                                     .font(.title3.weight(.medium))
                                     .foregroundStyle(.white)
                                     .lineSpacing(4)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .fixedSize(horizontal: false, vertical: true)
-                                    .animation(.easeInOut(duration: 0.16), value: activeSeg?.id)
+                                    .animation(.easeInOut(duration: 0.16), value: isCapturingYouTube ? liveCaptionText : (activeSeg?.id ?? ""))
 
                                 if let next = nextSeg {
                                     HStack(spacing: 6) {
@@ -803,6 +856,97 @@ public struct SessionDetailView: View {
             .padding()
         }
         .searchable(text: $searchQuery, prompt: "Search transcript or speaker")
+    }
+
+    private func startYouTubeLiveCapture() {
+        let offset = activePlaybackTime
+        ytCaptureStartOffset = offset
+        // Force `.standard` capture mode so iOS VoiceProcessingIO AEC does NOT cancel YouTube speaker playback!
+        recorder.captureMode = .standard
+        // Clear any previous transcript so 100% of what appears is genuine ReVox ASR
+        store.replaceTranscript(sessionId: session.id, segments: [], localeIdentifier: speechChoice.resolvedLocaleIdentifier(uiLanguage: uiLanguage))
+        isCapturingYouTube = true
+
+        let candidates = SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
+        let primaryLocale = speechChoice.resolvedLocaleIdentifier(uiLanguage: uiLanguage)
+        Task {
+            await recorder.startRecording(
+                title: session.title,
+                localeIdentifier: primaryLocale,
+                autoDetectLanguage: speechChoice == .auto,
+                candidateLocales: candidates,
+                sourceKind: .youtube
+            )
+        }
+    }
+
+    private func stopYouTubeLiveCapture() {
+        isCapturingYouTube = false
+        let offset = ytCaptureStartOffset
+        guard let captured = recorder.stopRecording() else { return }
+
+        let shiftedLiveSegments = captured.transcript.map { seg -> TranscriptSegment in
+            var copy = seg
+            copy.startTime += offset
+            copy.endTime += offset
+            return copy
+        }
+        let shiftedSamples = captured.activitySamples.enumerated().map { idx, s in
+            ActivitySample(
+                id: idx,
+                time: s.time + offset,
+                rmsDb: s.rmsDb,
+                peakDb: s.peakDb,
+                level: s.level,
+                kind: s.kind,
+                speakerId: s.speakerId
+            )
+        }
+
+        store.updateYouTubeCapture(
+            sessionId: session.id,
+            audioFileName: captured.audioFileName,
+            duration: offset + captured.duration,
+            localeIdentifier: captured.localeIdentifier,
+            speakers: captured.speakers,
+            activitySamples: shiftedSamples,
+            transcript: shiftedLiveSegments
+        )
+
+        // Automatically run full-file iOS 26+ SpeechAnalyzer refinement with auto-language detection
+        guard let fileName = captured.audioFileName else { return }
+        let fileURL = recorder.audioDirectoryURL().appendingPathComponent(fileName)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+
+        let shouldAuto = (speechChoice == .auto)
+        let preferredLocales = shouldAuto
+            ? SpeechLocaleChoice.prioritizedLocales(uiLanguage: uiLanguage)
+            : [speechChoice.resolvedLocaleIdentifier(uiLanguage: uiLanguage)]
+
+        store.refiningSessionIds.insert(session.id)
+        Task {
+            defer { store.refiningSessionIds.remove(session.id) }
+            let result = await SpeechTranscriber.transcribeFileAutoDetect(
+                url: fileURL,
+                preferredLocales: preferredLocales,
+                autoDetect: shouldAuto,
+                activitySamples: captured.activitySamples,
+                speakers: captured.speakers
+            )
+            if !result.segments.isEmpty {
+                let shiftedRefined = result.segments.map { seg -> TranscriptSegment in
+                    var copy = seg
+                    copy.startTime += offset
+                    copy.endTime += offset
+                    return copy
+                }
+                store.replaceTranscript(
+                    sessionId: session.id,
+                    segments: shiftedRefined,
+                    localeIdentifier: result.detectedLocale
+                )
+            }
+        }
     }
 
     private func runOnDemandSleepScan() {

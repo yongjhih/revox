@@ -140,7 +140,8 @@ public struct YouTubeImportSheetView: View {
 
     @State private var urlInput: String = YouTubeInputImporter.presets[0].url
     @State private var titleOverride: String = ""
-    @State private var transcriptText: String = YouTubeInputImporter.presets[0].sampleTranscript
+    @State private var useLiveReVoxTranscription: Bool = true
+    @State private var transcriptText: String = ""
     @State private var lockWithPasskey: Bool = false
     @State private var isLoading: Bool = false
     @State private var errorMessage: String?
@@ -153,7 +154,7 @@ public struct YouTubeImportSheetView: View {
                         Button {
                             urlInput = preset.url
                             titleOverride = preset.title
-                            transcriptText = preset.sampleTranscript
+                            transcriptText = useLiveReVoxTranscription ? "" : preset.sampleTranscript
                             errorMessage = nil
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
@@ -176,6 +177,15 @@ public struct YouTubeImportSheetView: View {
 
                     TextField("Custom Title (optional)", text: $titleOverride)
 
+                    Toggle("Live Transcribe with ReVox Mic (Recommended)", isOn: $useLiveReVoxTranscription)
+                        .onChange(of: useLiveReVoxTranscription) { _, liveMode in
+                            if liveMode {
+                                transcriptText = ""
+                            } else if let preset = YouTubeInputImporter.presets.first(where: { $0.url == urlInput.trimmingCharacters(in: .whitespacesAndNewlines) }) {
+                                transcriptText = preset.sampleTranscript
+                            }
+                        }
+
                     Toggle("Require Passkey to Listen", isOn: $lockWithPasskey)
 
                     if let errorMessage {
@@ -185,10 +195,12 @@ public struct YouTubeImportSheetView: View {
                     }
                 }
 
-                Section("Timed Transcript / SRT / VTT (Optional)") {
-                    TextEditor(text: $transcriptText)
-                        .frame(minHeight: 140)
-                        .font(.caption.monospaced())
+                if !useLiveReVoxTranscription {
+                    Section("Official Reference SRT / VTT Captions (Optional)") {
+                        TextEditor(text: $transcriptText)
+                            .frame(minHeight: 140)
+                            .font(.caption.monospaced())
+                    }
                 }
             }
             .navigationTitle("YouTube Test Input")
@@ -229,7 +241,7 @@ public struct YouTubeImportSheetView: View {
             title: title,
             channelName: channel,
             durationSeconds: preset?.duration,
-            transcriptText: transcriptText,
+            transcriptText: useLiveReVoxTranscription ? "" : transcriptText,
             isPasskeyProtected: lockWithPasskey
         )
         onImport(session, parsed.startSeconds)

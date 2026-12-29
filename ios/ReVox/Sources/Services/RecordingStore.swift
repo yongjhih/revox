@@ -41,7 +41,23 @@ public final class RecordingStore: ObservableObject {
         if let data = try? Data(contentsOf: storageURL),
            let decoded = try? JSONDecoder.revox.decode([RecordingSession].self, from: data),
            !decoded.isEmpty {
-            rawSessions = decoded
+            // Strip legacy synthetic placeholder transcripts from older YouTube test sessions so
+            // real YouTube videos NEVER display fake hardcoded ReVox demo copy against real CC.
+            let legacyFakeMarkers = [
+                "You can also lock sensitive interview recordings individually with a Passkey before anyone can listen.",
+                "Notice how natural pauses between ideas create clear quiet floors",
+                "今天用這段 YouTube 測試輸入來驗證 ReVox"
+            ]
+            rawSessions = decoded.map { session in
+                guard session.sourceKind == .youtube else { return session }
+                let hasFakeCopy = session.transcript.contains { seg in
+                    legacyFakeMarkers.contains { seg.text.contains($0) }
+                }
+                guard hasFakeCopy else { return session }
+                var cleaned = session
+                cleaned.transcript = []
+                return cleaned
+            }
         } else {
             rawSessions = Self.makeSampleSessions()
         }
@@ -108,6 +124,34 @@ public final class RecordingStore: ObservableObject {
         guard let idx = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
         sessions[idx].transcript = segments
         sessions[idx].localeIdentifier = localeIdentifier
+        persist()
+    }
+
+    public func updateYouTubeCapture(
+        sessionId: String,
+        audioFileName: String?,
+        duration: Double,
+        localeIdentifier: String,
+        speakers: [SpeakerProfile],
+        activitySamples: [ActivitySample],
+        transcript: [TranscriptSegment]
+    ) {
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
+        if let audioFileName {
+            sessions[idx].audioFileName = audioFileName
+        }
+        sessions[idx].duration = max(sessions[idx].duration, duration)
+        sessions[idx].localeIdentifier = localeIdentifier
+        if !speakers.isEmpty {
+            sessions[idx].speakers = speakers
+        }
+        if !activitySamples.isEmpty {
+            sessions[idx].activitySamples = activitySamples
+        }
+        sessions[idx].transcript = transcript
+        let reconciled = VoicePersonRegistry.reconcile(sessions: sessions, existingPeople: voicePeople)
+        sessions = reconciled.sessions
+        voicePeople = reconciled.people
         persist()
     }
 

@@ -140,18 +140,66 @@ public enum YouTubeInputImporter {
             """
         ),
         YouTubeTestPreset(
-            id: "yt-bilingual",
-            label: "Bilingual zh-TW / EN Interview Test",
-            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            title: "Bilingual Podcast Voiceprint Test (YouTube)",
-            channel: "Test Input",
-            duration: 150,
+            id: "yt-ted-talk",
+            label: "TEDx: How to sound smart (Will Stephen) — Official CC",
+            url: "https://www.youtube.com/watch?v=8S0FDjFBj8o&t=19s",
+            title: "How to sound smart in your TEDx Talk | Will Stephen",
+            channel: "TEDx Talks",
+            duration: 145,
             sampleTranscript: """
-            0:05 Speaker A: 大家好，今天用這段 YouTube 測試輸入來驗證 ReVox 的時間軸同步跳轉與男女聲線分類。
-            0:32 Speaker B: 沒錯，點選下方任何一句逐字稿，上方的 YouTube 播放器就會直接跳到對應的秒數開始播放。
-            1:04 [Background music transition]
-            1:12 Speaker A: 我們也可以把這個測試檔案標記成 Passkey 保護，或讓 AI 透過 MCP 工具來搜尋關鍵字。
-            1:48 Speaker B: 跨錄音的人聲歸納也會把同一位講者在多段測試影片中的發言自動整理在一起。
+            00:19.514 --> 00:21.226
+            >>WILL STEPHEN: Hear that?
+
+            00:21.762 --> 00:24.027
+            That's nothing.
+
+            00:24.736 --> 00:29.816
+            Which is what I, as a speaker at today's conference, have for you all.
+
+            00:30.216 --> 00:37.407
+            I have nothing. Nada. Zip. Zilch. Zippo.
+
+            00:37.977 --> 00:43.688
+            Nothing smart. Nothing inspirational. Nothing even remotely researched at all.
+
+            00:43.688 --> 00:47.147
+            I have absolutely nothing to say whatsoever.
+
+            00:47.147 --> 00:52.178
+            And yet, through my manner of speaking, I will make it seem like I do.
+
+            00:53.238 --> 00:55.879
+            Like what I am saying is brilliant.
+
+            00:55.879 --> 01:01.769
+            And maybe, just maybe, you will feel like you've learned something.
+
+            01:02.789 --> 01:06.935
+            Now, I'm going to get started with the opening. I'm going to make a lot of hand gestures.
+
+            01:06.935 --> 01:11.803
+            I'm going to do this with my right hand, I'm going to do this with my left. I'm going to adjust my glasses.
+
+            01:11.803 --> 01:17.502
+            And then I'm going to ask you all a question. By a show of hands, how many of you all have been asked a question before?
+
+            01:18.490 --> 01:22.150
+            Okay, great, I'm seeing some hands. And again, I have nothing here.
+
+            01:23.260 --> 01:27.910
+            Now, I'm gonna react to that and act like I'm telling you a personal anecdote.
+
+            01:27.910 --> 01:36.113
+            Something to break the tension. Something to endear myself a little bit. Something kind of embarrassing.
+
+            01:38.257 --> 01:44.351
+            And you guys are going to make an "aw" sound. It's true. It really happened.
+
+            01:45.336 --> 01:55.122
+            And now I'm going to bring it to a broader point. I'm going to really beckon. I'm going to make it intellectual. I'm going to bring it to this man right here.
+
+            01:55.122 --> 02:07.502
+            Now, what this man did was important, I'm sure. But I, for one, have no idea who he is. I simply googled image the word "Scientist."
             """
         )
     ]
@@ -481,26 +529,10 @@ public enum YouTubeInputImporter {
         transcriptText: String = "",
         isPasskeyProtected: Bool = false
     ) -> RecordingSession {
-        let parsedSegs = parseTimedTranscript(transcriptText)
-        let segments: [TranscriptSegment] = parsedSegs.isEmpty
-            ? [
-                TranscriptSegment(
-                    id: "yt-auto-0",
-                    startTime: parsed.startSeconds,
-                    endTime: max(25, parsed.startSeconds + 25),
-                    text: "YouTube test input loaded (\(parsed.videoId)). Scrub the activity timeline to seek the embedded YouTube player, or paste timed captions.",
-                    confidence: 0.95,
-                    speakerId: "A",
-                    speakerLabel: "Speaker A",
-                    voiceEstimate: .neutral,
-                    pitchHz: 170,
-                    kind: .speech
-                )
-            ]
-            : parsedSegs
+        let segments = parseTimedTranscript(transcriptText)
 
         let maxEnd = segments.map(\.endTime).max() ?? 0
-        let duration = max(durationSeconds ?? 0, maxEnd + 8, 60)
+        let duration = max(durationSeconds ?? 0, maxEnd + 8, 120)
 
         let bucketCount = 140
         let samples: [ActivitySample] = (0..<bucketCount).map { i in
