@@ -13,9 +13,12 @@ final class AcousticAndVTTTests: XCTestCase {
         XCTAssertEqual(classifier.classify(samples: quiet, sampleRate: sr).kind, .quiet)
 
         // 2. Voiced human speech (190 Hz + 2nd & 3rd vocal harmonics -> strong voicing + voice-band energy)
-        let voiced = (0..<frameLen).map { i -> Float in
+        let voiced: [Float] = (0..<frameLen).map { i in
             let t = Double(i) / sr
-            return Float(0.28 * sin(2 * .pi * 190 * t) + 0.16 * sin(2 * .pi * 570 * t) + 0.10 * sin(2 * .pi * 1140 * t))
+            let h1 = 0.28 * sin(2.0 * Double.pi * 190.0 * t)
+            let h2 = 0.16 * sin(2.0 * Double.pi * 570.0 * t)
+            let h3 = 0.10 * sin(2.0 * Double.pi * 1140.0 * t)
+            return Float(h1 + h2 + h3)
         }
         let speechDec = classifier.classify(samples: voiced, sampleRate: sr)
         XCTAssertEqual(speechDec.kind, .speech)
