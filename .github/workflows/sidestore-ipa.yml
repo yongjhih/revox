@@ -1,0 +1,152 @@
+name: Build & Publish SideStore IPA
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "ios/**"
+      - "scripts/generate-sidestore-source.mjs"
+      - ".github/workflows/sidestore-ipa.yml"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override (e.g. 1.1.0). Defaults to 1.0.<run_number>."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: "revox-sidestore-ipa"
+  cancel-in-progress: false
+
+jobs:
+  build-ipa:
+    name: Build Unsigned ReVox.ipa for SideStore
+    runs-on: macos-26
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Inspect Xcode & iOS SDK
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Compute Version & Build Metadata
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            APP_VERSION="$INPUT_VERSION"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            APP_VERSION="${REF_NAME#v}"
+          else
+            APP_VERSION="1.0.${RUN_NUMBER}"
+          fi
+          BUILD_NUMBER="${RUN_NUMBER}"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          RELEASE_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "release_date=${RELEASE_DATE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "release_notes<<EOF"
+            echo "ReVox v${APP_VERSION} (build ${BUILD_NUMBER}, ${SHORT_SHA})"
+            echo ""
+            echo "Latest change: ${COMMIT_MSG}"
+            echo ""
+            echo "• Built automatically for SideStore / AltStore on-device auto-refresh (7-day re-signing without Mac/Xcode)."
+            echo "• Supports Apple Voice Memos Share Sheet import, on-device SpeechAnalyzer transcription, speaker avatars, and Webapp Remote / MCP Pages."
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build Unsigned Release iOS App
+        run: |
+          xcodebuild build \
+            -project ios/ReVox.xcodeproj \
+            -scheme ReVox \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            MARKETING_VERSION="${{ steps.meta.outputs.app_version }}" \
+            CURRENT_PROJECT_VERSION="${{ steps.meta.outputs.build_number }}" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package Unsigned ReVox.ipa
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/ReVox.app"
+          test -d "$APP_PATH"
+          rm -rf build/Payload build/ReVox.ipa
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/ReVox.app
+          rm -rf build/Payload/ReVox.app/_CodeSignature build/Payload/ReVox.app/embedded.mobileprovision
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" build/Payload/ReVox.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" build/Payload/ReVox.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" build/Payload/ReVox.app/Info.plist
+          (cd build && zip -qr ReVox.ipa Payload)
+          ls -lh build/ReVox.ipa
+
+      - name: Generate SideStore Source Feed (sidestore.json)
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          RELEASE_DATE: ${{ steps.meta.outputs.release_date }}
+          RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
+        run: |
+          curl -fsSL \
+            "https://github.com/${{ github.repository }}/releases/download/sidestore-latest/sidestore.json" \
+            -o build/previous-sidestore.json || true
+
+          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/sidestore-latest/ReVox.ipa"
+
+          node scripts/generate-sidestore-source.mjs \
+            --version "$APP_VERSION" \
+            --build "$BUILD_NUMBER" \
+            --date "$RELEASE_DATE" \
+            --ipa "build/ReVox.ipa" \
+            --download-url "$DOWNLOAD_URL" \
+            --release-notes "$RELEASE_NOTES" \
+            --previous "build/previous-sidestore.json" \
+            --out "build/sidestore.json"
+
+          cp build/sidestore.json build/source.json
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: revox-sidestore-ipa-${{ steps.meta.outputs.app_version }}
+          path: |
+            build/ReVox.ipa
+            build/sidestore.json
+            build/source.json
+          retention-days: 30
+
+      - name: Update Rolling SideStore Release (sidestore-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+          RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
+        run: |
+          if gh release view sidestore-latest >/dev/null 2>&1; then
+            gh release edit sidestore-latest \
+              --title "ReVox SideStore Latest (v${APP_VERSION})" \
+              --notes "$RELEASE_NOTES"
+            gh release upload sidestore-latest build/ReVox.ipa build/sidestore.json build/source.json --clobber
+          else
+            gh release create sidestore-latest build/ReVox.ipa build/sidestore.json build/source.json \
+              --title "ReVox SideStore Latest (v${APP_VERSION})" \
+              --notes "$RELEASE_NOTES" \
+              --prerelease=false
+          fi

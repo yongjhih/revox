@@ -54,9 +54,12 @@ interface LandingCopy {
   navCoverage: string
   heroTitle: string
   heroLead: string
+  ctaSideStore: string
   ctaRemote: string
   ctaMcp: string
   ctaGithub: string
+  sideStoreHint: string
+  copySourceUrl: string
   demoLabel: string
   demoStealth: string
   demoStealthExit: string
@@ -96,9 +99,12 @@ const LANDING_COPY: Record<ResolvedUILanguage, LandingCopy> = {
     heroTitle: "Discreet voice capture, lined to the second.",
     heroLead:
       "A universal iPhone, iPad, and iPhone Duo voice recorder paired with a zero-backend Webapp Remote (/app) and MCP Pages. Record behind a pure-black stealth screen, transcribe on-device with Apple SpeechAnalyzer, zoom into speech bursts, and skip silence or non-speech gaps in one tap.",
+    ctaSideStore: "Install via SideStore",
     ctaRemote: "Open Remote Studio",
     ctaMcp: "Open MCP Page",
     ctaGithub: "GitHub",
+    sideStoreHint: "Auto-refreshes every 7 days on-device via SideStore · No Mac required",
+    copySourceUrl: "Copy source URL",
     demoLabel: "Interactive acoustic ledger preview",
     demoStealth: "Stealth Preview",
     demoStealthExit: "Exit Stealth",
@@ -207,9 +213,12 @@ const LANDING_COPY: Record<ResolvedUILanguage, LandingCopy> = {
     heroTitle: "低調錄音，逐秒對齊的聲紋逐字稿。",
     heroLead:
       "專為 iPhone、iPad 與 iPhone Duo 打造的離線優先錄音 App，搭配零後端 Webapp 遠端控制台（/app）與 MCP Pages。支援 OLED 純黑暗屏錄音、iOS 26+ 本機 SpeechAnalyzer 即時辨識、手勢縮放聲紋時間軸，以及一鍵跳過靜音或未說話片段。",
+    ctaSideStore: "用 SideStore 安裝",
     ctaRemote: "開啟遠端控制台 (/app)",
     ctaMcp: "檢視 MCP 頁面",
     ctaGithub: "GitHub 原始碼",
+    sideStoreHint: "加入 SideStore 來源後，手機端自動 7 天續簽與一鍵更新，免接電腦",
+    copySourceUrl: "複製來源網址",
     demoLabel: "互動式聲紋與逐字稿預覽",
     demoStealth: "暗屏預覽",
     demoStealthExit: "離開暗屏",
@@ -318,9 +327,12 @@ const LANDING_COPY: Record<ResolvedUILanguage, LandingCopy> = {
     heroTitle: "低调录音，逐秒对齐的声纹逐字稿。",
     heroLead:
       "面向 iPhone、iPad 与 iPhone Duo 的离线优先录音应用，搭配零后端 Webapp 远程控制台（/app）与 MCP Pages。支持 OLED 纯黑暗屏录音、iOS 26+ 本地 SpeechAnalyzer 实时识别、手势缩放声纹时间轴与一键跳过静音或未说话片段。",
+    ctaSideStore: "通过 SideStore 安装",
     ctaRemote: "打开远程控制台 (/app)",
     ctaMcp: "查看 MCP 页面",
     ctaGithub: "GitHub 源码",
+    sideStoreHint: "添加 SideStore 源后，手机端自动 7 天续签与一键更新，无需连电脑",
+    copySourceUrl: "复制源地址",
     demoLabel: "交互式声纹与逐字稿预览",
     demoStealth: "暗屏预览",
     demoStealthExit: "退出暗屏",
@@ -428,9 +440,12 @@ const LANDING_COPY: Record<ResolvedUILanguage, LandingCopy> = {
     heroTitle: "目立たず録音し、秒単位で整列する文字起こし。",
     heroLead:
       "iPhone・iPad・iPhone Duo 対応のオフライン優先レコーダーと、サーバー不要の Webapp リモート（/app）・MCP Pages。純黒ステルス画面、iOS 26+ SpeechAnalyzer によるオンデバイス認識、ピンチ拡大タイムライン、無音・非発話スキップ再生を一つに。",
+    ctaSideStore: "SideStore でインストール",
     ctaRemote: "リモートスタジオを開く (/app)",
     ctaMcp: "MCP ページを開く",
     ctaGithub: "GitHub",
+    sideStoreHint: "SideStore ソース追加で iPhone 上にて 7 日ごとの自動再署名・更新に対応",
+    copySourceUrl: "ソース URL をコピー",
     demoLabel: "インタラクティブ音声タイムライン試用",
     demoStealth: "ステルス表示",
     demoStealthExit: "ステルス終了",
@@ -538,9 +553,12 @@ const LANDING_COPY: Record<ResolvedUILanguage, LandingCopy> = {
     heroTitle: "눈에 띄지 않는 녹음, 초 단위로 정렬된 기록.",
     heroLead:
       "iPhone·iPad·iPhone Duo용 오프라인 우선 녹음 앱과 서버 없는 Webapp 원격 제어(/app) 및 MCP Pages. 순흑 스텔스 화면, iOS 26+ SpeechAnalyzer 온디바이스 인식, 핀치 줌 파형 타임라인, 무음·비발화 건너뛰기 재생을 하나로 제공합니다.",
+    ctaSideStore: "SideStore로 설치",
     ctaRemote: "원격 스튜디오 열기 (/app)",
     ctaMcp: "MCP 페이지 열기",
     ctaGithub: "GitHub",
+    sideStoreHint: "SideStore 소스 추가 시 Mac 없이 iPhone에서 7일 자동 재서명 및 업데이트",
+    copySourceUrl: "소스 URL 복사",
     demoLabel: "인터랙티브 음성 타임라인 미리보기",
     demoStealth: "스텔스 미리보기",
     demoStealthExit: "스텔스 종료",
@@ -728,6 +746,8 @@ const AI_PROXY_ADD_CMD =
   "npx ai-proxy add https://yongjhih.github.io/revox/mcp.html --name revox"
 const AI_PROXY_CONNECT_URL =
   "https://yongjhih.github.io/ai-proxy/dashboard#add-url=https%3A%2F%2Fyongjhih.github.io%2Frevox%2Fmcp.html"
+const SIDESTORE_SOURCE_URL = "https://yongjhih.github.io/revox/sidestore.json"
+const SIDESTORE_ADD_URL = `sidestore://source?url=${encodeURIComponent(SIDESTORE_SOURCE_URL)}`
 
 interface ScreenshotItem {
   id: string
@@ -929,6 +949,7 @@ export default function LandingPage() {
     return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false
   })
   const [copiedCmd, setCopiedCmd] = useState(false)
+  const [copiedSideStore, setCopiedSideStore] = useState(false)
 
   // Interactive Hero Ledger State
   const [playTime, setPlayTime] = useState(22.4)
@@ -1157,6 +1178,16 @@ export default function LandingPage() {
     }
   }
 
+  const handleCopySideStoreUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(SIDESTORE_SOURCE_URL)
+      setCopiedSideStore(true)
+      window.setTimeout(() => setCopiedSideStore(false), 1800)
+    } catch {
+      setCopiedSideStore(false)
+    }
+  }
+
   return (
     <div className="min-h-dvh bg-background text-foreground selection:bg-selection-wash selection:text-foreground">
       {/* Minimal Sticky Masthead */}
@@ -1272,6 +1303,16 @@ export default function LandingPage() {
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <Button
                   size="lg"
+                  render={<a href={SIDESTORE_ADD_URL} />}
+                  nativeButton={false}
+                >
+                  <SmartphoneIcon data-icon="inline-start" />
+                  {copy.ctaSideStore}
+                </Button>
+
+                <Button
+                  size="lg"
+                  variant="outline"
                   render={<a href="./app/" />}
                   nativeButton={false}
                 >
@@ -1299,6 +1340,29 @@ export default function LandingPage() {
                   {copy.ctaGithub}
                   <ExternalLinkIcon className="size-3.5" />
                 </a>
+              </div>
+
+              <div className="flex flex-col gap-1.5 rounded-md border border-border bg-card px-3.5 py-2.5 text-xs">
+                <span className="text-muted-foreground">
+                  {copy.sideStoreHint}
+                </span>
+                <div className="flex items-center justify-between gap-2">
+                  <code className="min-w-0 truncate font-mono text-[11px] text-foreground">
+                    {SIDESTORE_SOURCE_URL}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={handleCopySideStoreUrl}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xs border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-muted"
+                  >
+                    {copiedSideStore ? (
+                      <CheckIcon className="size-3 text-live" />
+                    ) : (
+                      <CopyIcon className="size-3" />
+                    )}
+                    {copiedSideStore ? copy.copied : copy.copySourceUrl}
+                  </button>
+                </div>
               </div>
 
               <dl className="grid grid-cols-3 gap-4 border-t border-border pt-6 text-sm">
@@ -2035,6 +2099,12 @@ export default function LandingPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-4 text-xs font-medium text-muted-foreground">
+            <a
+              href="./sidestore.json"
+              className="hover:text-foreground hover:underline"
+            >
+              SideStore Source
+            </a>
             <a href="./app/" className="hover:text-foreground hover:underline">
               /app ({copy.navRemote})
             </a>

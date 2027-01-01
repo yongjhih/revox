@@ -6,6 +6,9 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+  workflow_run:
+    workflows: ["Build & Publish SideStore IPA"]
+    types: [completed]
 
 permissions:
   contents: read
@@ -79,6 +82,21 @@ jobs:
           path: web/dist/covpages/history.json
           key: revox-covpages-history-${{ github.ref_name }}-${{ github.run_id }}
 
+      - name: Sync SideStore Source Feed (sidestore.json)
+        run: |
+          if curl -fsSL "https://github.com/${{ github.repository }}/releases/download/sidestore-latest/sidestore.json" -o web/dist/sidestore.json; then
+            echo "Fetched live sidestore.json from sidestore-latest release"
+          else
+            echo "No sidestore-latest release yet; generating initial sidestore.json from Info.plist"
+            node scripts/generate-sidestore-source.mjs \
+              --version "1.0.0" \
+              --build "1" \
+              --download-url "https://github.com/${{ github.repository }}/releases/download/sidestore-latest/ReVox.ipa" \
+              --size 0 \
+              --out web/dist/sidestore.json
+          fi
+          cp web/dist/sidestore.json web/dist/source.json
+
       - name: Verify MCP Pages Compliance (Webapp + Covpages)
         run: |
           git clone --depth 1 https://github.com/yongjhih/ai-proxy.git /tmp/ai-proxy
@@ -86,13 +104,13 @@ jobs:
           node /tmp/ai-proxy/bin/ai-proxy.mjs doctor --dir web/dist/covpages
 
       - name: Upload Pages Artifact
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
         uses: actions/upload-pages-artifact@v3
         with:
           path: web/dist
 
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
