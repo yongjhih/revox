@@ -19,18 +19,23 @@ permissions:
 
 concurrency:
   group: "revox-sidestore-ipa"
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build-ipa:
     name: Build Unsigned ReVox.ipa for SideStore
-    runs-on: macos-26
+    runs-on: macos-latest
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Inspect Xcode & iOS SDK
+      - name: Select Newest Xcode & Inspect iOS SDK
         run: |
+          ls -d /Applications/Xcode*.app || true
+          LATEST_XCODE="$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)"
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
           xcodebuild -version
           xcodebuild -showsdks
 

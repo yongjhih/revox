@@ -784,17 +784,33 @@ public enum TimecodeFormatter {
         relativeTo now: Date = Date(),
         locale: Locale = .current
     ) -> String {
+        let delta = date.timeIntervalSince(now)
+        let relative: String
+        #if !os(Linux)
         let relFormatter = RelativeDateTimeFormatter()
         relFormatter.locale = locale
         relFormatter.unitsStyle = .short
         relFormatter.dateTimeStyle = .named
-        let delta = date.timeIntervalSince(now)
-        let relative: String
         if abs(delta) < 45 {
             relative = relFormatter.localizedString(fromTimeInterval: 0)
         } else {
             relative = relFormatter.localizedString(for: date, relativeTo: now)
         }
+        #else
+        let absSeconds = Int(abs(delta))
+        if absSeconds < 45 {
+            relative = "now"
+        } else if absSeconds < 3600 {
+            let mins = max(1, absSeconds / 60)
+            relative = delta < 0 ? "\(mins)m ago" : "in \(mins)m"
+        } else if absSeconds < 86_400 {
+            let hours = max(1, absSeconds / 3600)
+            relative = delta < 0 ? "\(hours)h ago" : "in \(hours)h"
+        } else {
+            let days = max(1, absSeconds / 86_400)
+            relative = delta < 0 ? "\(days)d ago" : "in \(days)d"
+        }
+        #endif
 
         let exactFormatter = DateFormatter()
         exactFormatter.locale = locale

@@ -590,6 +590,9 @@ public enum YouTubeInputImporter {
     }
 
     public static func fetchOEmbed(canonicalUrl: String) async -> (title: String, authorName: String)? {
+        #if os(Linux)
+        return nil
+        #else
         guard let encoded = canonicalUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
               let url = URL(string: "https://www.youtube.com/oembed?url=\(encoded)&format=json") else {
             return nil
@@ -606,6 +609,7 @@ public enum YouTubeInputImporter {
         } catch {
             return nil
         }
+        #endif
     }
 
     private static func isValidVideoId(_ id: String) -> Bool {
