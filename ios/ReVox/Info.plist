@@ -31,12 +31,18 @@
 			<array>
 				<string>public.audio</string>
 				<string>public.mpeg-4-audio</string>
+				<string>com.apple.m4a-audio</string>
+				<string>com.apple.coreaudio-format</string>
 				<string>public.mp3</string>
 				<string>com.microsoft.waveform-audio</string>
+				<string>public.aiff-audio</string>
+				<string>public.movie</string>
 			</array>
 		</dict>
 	</array>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>

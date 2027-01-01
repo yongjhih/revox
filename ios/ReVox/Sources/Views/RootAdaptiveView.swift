@@ -35,6 +35,7 @@ public struct RootAdaptiveView: View {
     @State private var showAlbumsSheetInSplit: Bool = false
     @State private var showYouTubeImportSheet: Bool = false
     @State private var showAudioFileImporter: Bool = false
+    @State private var showVoiceMemosGuideSheet: Bool = false
     @State private var importErrorMessage: String? = nil
     @State private var showGlobalPriorityLanguagesSheet: Bool = false
     @State private var showCallSheet: Bool = false
@@ -376,7 +377,49 @@ public struct RootAdaptiveView: View {
         }
         .onOpenURL { incomingURL in
             guard incomingURL.isFileURL else { return }
+            activeTabIndex = 0
             importAndScanAudioFile(url: incomingURL, sourceKind: .importedAudio, lockWithPasskey: false)
+        }
+        .sheet(isPresented: $showVoiceMemosGuideSheet) {
+            NavigationStack {
+                List {
+                    Section {
+                        Text(L("import.vm_why"))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Section {
+                        Label(L("import.vm_step1"), systemImage: "waveform.circle.fill")
+                        Label(L("import.vm_step2"), systemImage: "square.and.arrow.up")
+                        Label(L("import.vm_step3"), systemImage: "sparkles")
+                    }
+                    Section {
+                        Button {
+                            showVoiceMemosGuideSheet = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                showAudioFileImporter = true
+                            }
+                        } label: {
+                            Label(L("import.browse_files"), systemImage: "folder.badge.plus")
+                        }
+
+                        Button {
+                            showVoiceMemosGuideSheet = false
+                            scanDocumentsInboxForAudioFiles()
+                        } label: {
+                            Label(L("import.inbox_btn"), systemImage: "tray.and.arrow.down.fill")
+                        }
+                    }
+                }
+                .listStyle(.insetGrouped)
+                .navigationTitle(L("import.vm_sheet_title"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(L("common.done")) { showVoiceMemosGuideSheet = false }
+                    }
+                }
+            }
         }
         .fileImporter(
             isPresented: $showAudioFileImporter,
@@ -463,6 +506,22 @@ public struct RootAdaptiveView: View {
         }
     }
 
+    /// Scans the app's visible Files folder (`On My iPhone → ReVox`) for any audio/video files dropped there
+    /// (for example saved from Apple Voice Memos via Share → Save to Files → On My iPhone → ReVox).
+    private func scanDocumentsInboxForAudioFiles() {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let supported: Set<String> = ["m4a", "mp3", "wav", "caf", "aiff", "aif", "flac", "mp4", "mov", "m4v"]
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil) else { return }
+        let audioFiles = entries.filter { supported.contains($0.pathExtension.lowercased()) }
+        guard !audioFiles.isEmpty else {
+            importErrorMessage = L("import.vm_why")
+            return
+        }
+        for fileURL in audioFiles {
+            importAndScanAudioFile(url: fileURL, sourceKind: .importedAudio, lockWithPasskey: false)
+        }
+    }
+
     // MARK: - Secondary Import Tools Menu (+)
 
     private var importToolsMenu: some View {
@@ -471,6 +530,11 @@ public struct RootAdaptiveView: View {
                 showAudioFileImporter = true
             } label: {
                 Label(L("import.audio_file"), systemImage: "doc.badge.plus")
+            }
+            Button {
+                showVoiceMemosGuideSheet = true
+            } label: {
+                Label(L("import.voice_memos"), systemImage: "waveform.badge.plus")
             }
             Button {
                 showCallSheet = true
