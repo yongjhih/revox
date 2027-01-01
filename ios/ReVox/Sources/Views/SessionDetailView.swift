@@ -427,8 +427,9 @@ public struct SessionDetailView: View {
                                 .background(.secondary.opacity(0.16), in: Capsule())
                         }
                         let modeLabel = ReVoxL10n.audioModeLabel(session.audioCaptureMode, language: uiLanguage)
+                        let codecSuffix = session.compressionPreset.map { " · \($0.codecBadge)" } ?? ""
                         Label(
-                            session.channelCount >= 2 ? "\(modeLabel) · \(session.channelCount)ch" : modeLabel,
+                            (session.channelCount >= 2 ? "\(modeLabel) · \(session.channelCount)ch" : modeLabel) + codecSuffix,
                             systemImage: session.audioCaptureMode == .spatialAudio ? "airpodspro" : "waveform"
                         )
                         .font(.caption.weight(.semibold))

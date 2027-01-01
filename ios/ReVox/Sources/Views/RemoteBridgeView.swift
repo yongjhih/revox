@@ -54,6 +54,26 @@ public struct RemoteBridgeView: View {
                 Toggle(L("record.tag_location"), isOn: $locationService.isGeotaggingEnabled)
             }
 
+            Section {
+                Picker(L("settings.compression_preset"), selection: $recorder.compressionPreset) {
+                    ForEach(RecordingCompressionPreset.allCases) { preset in
+                        Text(ReVoxL10n.compressionTitle(preset, language: uiLanguage)).tag(preset)
+                    }
+                }
+                .disabled(recorder.isRecording)
+
+                LabeledContent(L("settings.compression_est")) {
+                    let preset = recorder.compressionPreset
+                    Text("\(preset.codecBadge) · ~\(String(format: "%.1f", preset.estimatedMegabytesPerHour)) MB/hr (~\(Int(preset.compressionRatioVsRawPCM.rounded()))×)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text(L("settings.compression_section"))
+            } footer: {
+                Text(L("settings.compression_footer"))
+            }
+
             Section(L("settings.lang_speech")) {
                 Picker(L("record.ui_lang"), selection: $uiLanguageRaw) {
                     ForEach(AppUILanguage.allCases) { lang in

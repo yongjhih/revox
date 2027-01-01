@@ -241,6 +241,15 @@ public enum ReVoxL10n {
         }
     }
 
+    public static func compressionTitle(_ preset: RecordingCompressionPreset, language: AppUILanguage) -> String {
+        switch preset {
+        case .ultraCompact: return text("compression.ultra_compact", language: language)
+        case .voiceEfficient: return text("compression.voice_efficient", language: language)
+        case .balanced: return text("compression.balanced", language: language)
+        case .studioLossless: return text("compression.lossless", language: language)
+        }
+    }
+
     private static let table: [AppUILanguage: [String: String]] = [
         .en: [
             "tab.record": "Record",
@@ -480,6 +489,18 @@ public enum ReVoxL10n {
             "skip.off": "Normal",
             "skip.silence": "Skip Silence",
             "skip.speech_only": "Speech Only",
+            "import.audio_file": "Import Audio File & Scan",
+            "import.analyzing_waveform": "Analyzing waveform & speakers...",
+            "import.scanning_audio": "Scanning & transcribing file...",
+            "import.failed": "Unable to import audio file",
+            "settings.compression_section": "Real-Time Audio Compression",
+            "settings.compression_preset": "Compression Profile",
+            "settings.compression_est": "Estimated Storage",
+            "settings.compression_footer": "Encodes live directly to compressed M4A during recording to save storage while preserving on-device speech recognition accuracy.",
+            "compression.ultra_compact": "Ultra Compact (AAC 24 kbps)",
+            "compression.voice_efficient": "Voice Efficient (AAC 48 kbps)",
+            "compression.balanced": "Balanced (AAC 96 kbps)",
+            "compression.lossless": "Studio Lossless (ALAC)",
             "filter.people": "Filter by Person",
             "filter.places": "Filter by Place",
             "filter.all": "All"
@@ -722,6 +743,18 @@ public enum ReVoxL10n {
             "skip.off": "正常播放",
             "skip.silence": "跳過靜音",
             "skip.speech_only": "僅播說話",
+            "import.audio_file": "匯入音訊檔並掃描辨識",
+            "import.analyzing_waveform": "正在分析聲紋與講者...",
+            "import.scanning_audio": "正在掃描並辨識逐字稿...",
+            "import.failed": "無法匯入音訊檔案",
+            "settings.compression_section": "即時錄音壓縮率",
+            "settings.compression_preset": "壓縮效率模式",
+            "settings.compression_est": "預估空間佔用",
+            "settings.compression_footer": "錄音當下即時壓縮編碼為 M4A，大幅節省手機空間，同時完整保留本機語音辨識準確度。",
+            "compression.ultra_compact": "極致省空間（AAC 24 kbps）",
+            "compression.voice_efficient": "語音高效（AAC 48 kbps · 推薦）",
+            "compression.balanced": "均衡音質（AAC 96 kbps）",
+            "compression.lossless": "無損封存（ALAC）",
             "filter.people": "依人物篩選",
             "filter.places": "依地點篩選",
             "filter.all": "全部"
@@ -964,6 +997,18 @@ public enum ReVoxL10n {
             "skip.off": "正常播放",
             "skip.silence": "跳过静音",
             "skip.speech_only": "仅播说话",
+            "import.audio_file": "导入音频并扫描识别",
+            "import.analyzing_waveform": "正在分析声纹与说话人...",
+            "import.scanning_audio": "正在扫描并识别逐字稿...",
+            "import.failed": "无法导入音频文件",
+            "settings.compression_section": "实时录音压缩率",
+            "settings.compression_preset": "压缩效率模式",
+            "settings.compression_est": "预估存储占用",
+            "settings.compression_footer": "录音时实时编码压缩为 M4A，大幅节省存储空间，同时保留本地语音识别准确度。",
+            "compression.ultra_compact": "极致省空间（AAC 24 kbps）",
+            "compression.voice_efficient": "语音高效（AAC 48 kbps · 推荐）",
+            "compression.balanced": "均衡音质（AAC 96 kbps）",
+            "compression.lossless": "无损归档（ALAC）",
             "filter.people": "按人物筛选",
             "filter.places": "按地点筛选",
             "filter.all": "全部"
@@ -1206,6 +1251,18 @@ public enum ReVoxL10n {
             "skip.off": "通常再生",
             "skip.silence": "無音スキップ",
             "skip.speech_only": "発話のみ",
+            "import.audio_file": "音声ファイルを読み込み・解析",
+            "import.analyzing_waveform": "波形と話者を解析中...",
+            "import.scanning_audio": "文字起こしスキャン中...",
+            "import.failed": "音声ファイルを読み込めません",
+            "settings.compression_section": "リアルタイム録音圧縮率",
+            "settings.compression_preset": "圧縮プロファイル",
+            "settings.compression_est": "容量目安",
+            "settings.compression_footer": "録音中にリアルタイムで M4A へ高効率圧縮し、オンデバイス認識の精度を保ちながら容量を節約します。",
+            "compression.ultra_compact": "超省容量（AAC 24 kbps）",
+            "compression.voice_efficient": "音声高効率（AAC 48 kbps・推奨）",
+            "compression.balanced": "バランス音質（AAC 96 kbps）",
+            "compression.lossless": "スタジオロスレス（ALAC）",
             "filter.people": "人物で絞り込む",
             "filter.places": "場所で絞り込む",
             "filter.all": "すべて"
@@ -1448,6 +1505,18 @@ public enum ReVoxL10n {
             "skip.off": "일반 재생",
             "skip.silence": "무음 건너뛰기",
             "skip.speech_only": "음성만 재생",
+            "import.audio_file": "오디오 파일 가져오기 및 스캔",
+            "import.analyzing_waveform": "파형 및 화자 분석 중...",
+            "import.scanning_audio": "음성 인식 스캔 중...",
+            "import.failed": "오디오 파일을 가져올 수 없습니다",
+            "settings.compression_section": "실시간 녹음 압축률",
+            "settings.compression_preset": "압축 프로파일",
+            "settings.compression_est": "예상 저장 용량",
+            "settings.compression_footer": "녹음 중 실시간으로 고효율 M4A로 압축하여 음성 인식 정확도를 유지하면서 저장 공간을 크게 절약합니다.",
+            "compression.ultra_compact": "초절약 (AAC 24 kbps)",
+            "compression.voice_efficient": "음성 고효율 (AAC 48 kbps · 권장)",
+            "compression.balanced": "균형 음질 (AAC 96 kbps)",
+            "compression.lossless": "스튜디오 무손실 (ALAC)",
             "filter.people": "인물별 필터",
             "filter.places": "장소별 필터",
             "filter.all": "전체"

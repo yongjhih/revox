@@ -31,6 +31,14 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
     // Spatial Audio, Voice Focus & System Microphone Mode (AirPods / iPhone)
     // Default to `.standard` so room & external speaker audio (e.g. keynotes) aren't cancelled by VoiceChat AEC.
     @Published public var captureMode: AudioCaptureMode = .standard
+    @Published public var compressionPreset: RecordingCompressionPreset = {
+        let raw = UserDefaults.standard.string(forKey: "revox.compressionPreset") ?? ""
+        return RecordingCompressionPreset(rawValue: raw) ?? .voiceEfficient
+    }() {
+        didSet {
+            UserDefaults.standard.set(compressionPreset.rawValue, forKey: "revox.compressionPreset")
+        }
+    }
     @Published public private(set) var activeChannelCount: Int = 1
     @Published public private(set) var activeInputRouteName: String = "Built-in Mic"
     @Published public private(set) var systemMicrophoneModeLabel: String = "Standard"
@@ -737,6 +745,7 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
             deviceName: activeSourceKind == .phoneCall ? "Speakerphone Call" : UIDevice.current.name,
             sourceKind: activeSourceKind,
             audioCaptureMode: captureMode,
+            compressionPreset: compressionPreset,
             channelCount: activeChannelCount,
             location: activeLocation,
             sleepReport: (sleepMonitorEnabled || sleepSummary.hasFindings) ? sleepSummary : nil,
@@ -1217,9 +1226,48 @@ public final class AudioRecorderEngine: NSObject, ObservableObject {
         }
         activeChannelCount = Int(format.channelCount)
 
-        let fileName = "revox-\(Int(Date().timeIntervalSince1970)).caf"
-        let fileURL = audioDirectoryURL().appendingPathComponent(fileName)
-        let file = try AVAudioFile(forWriting: fileURL, settings: format.settings)
+        // Encode in real time using the user's selected compression preset (AAC / ALAC `.m4a`)
+        // with automatic fallback to raw `.caf` if an exotic Bluetooth route rejects compressed settings.
+        let timestamp = Int(Date().timeIntervalSince1970)
+        let channels = max(1, Int(format.channelCount))
+        let compressedSettings: [String: Any]
+        switch compressionPreset {
+        case .ultraCompact, .voiceEfficient, .balanced:
+            let sampleRate = min(format.sampleRate, compressionPreset.targetSampleRate)
+            compressedSettings = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: sampleRate,
+                AVNumberOfChannelsKey: channels,
+                AVEncoderBitRateKey: compressionPreset.targetBitRate * channels,
+                AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
+            ]
+        case .studioLossless:
+            compressedSettings = [
+                AVFormatIDKey: kAudioFormatAppleLossless,
+                AVSampleRateKey: format.sampleRate,
+                AVNumberOfChannelsKey: channels,
+                AVEncoderBitDepthHintKey: 16
+            ]
+        }
+
+        let file: AVAudioFile
+        let fileName: String
+        let m4aName = "revox-\(timestamp).\(compressionPreset.fileExtension)"
+        let m4aURL = audioDirectoryURL().appendingPathComponent(m4aName)
+        if let encodedFile = try? AVAudioFile(
+            forWriting: m4aURL,
+            settings: compressedSettings,
+            commonFormat: format.commonFormat,
+            interleaved: format.isInterleaved
+        ) {
+            file = encodedFile
+            fileName = m4aName
+        } else {
+            let cafName = "revox-\(timestamp).caf"
+            let cafURL = audioDirectoryURL().appendingPathComponent(cafName)
+            file = try AVAudioFile(forWriting: cafURL, settings: format.settings)
+            fileName = cafName
+        }
         self.audioFile = file
         self.activeFileName = fileName
 

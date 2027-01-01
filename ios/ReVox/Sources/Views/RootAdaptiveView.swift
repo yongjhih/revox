@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Root adaptive experience modeled after Apple Voice Memos & Google Recorder:
 /// - Opens immediately to your searchable Recordings library with a permanently pinned
@@ -33,6 +34,8 @@ public struct RootAdaptiveView: View {
     @State private var showSettingsSheetInSplit: Bool = false
     @State private var showAlbumsSheetInSplit: Bool = false
     @State private var showYouTubeImportSheet: Bool = false
+    @State private var showAudioFileImporter: Bool = false
+    @State private var importErrorMessage: String? = nil
     @State private var showGlobalPriorityLanguagesSheet: Bool = false
     @State private var showCallSheet: Bool = false
     @State private var pausedByPhoneCall: Bool = false
@@ -373,17 +376,89 @@ public struct RootAdaptiveView: View {
         }
         .onOpenURL { incomingURL in
             guard incomingURL.isFileURL else { return }
-            Task {
-                if let imported = try? await CallAudioAnalyzer.importCallAudioFile(
-                    from: incomingURL,
-                    destinationDir: recorder.audioDirectoryURL(),
-                    title: nil,
-                    localeIdentifier: effectiveSpeechLocale,
-                    lockWithPasskey: true
-                ) {
-                    store.add(imported)
-                    passkeyManager.lock(sessionId: imported.id)
+            importAndScanAudioFile(url: incomingURL, sourceKind: .importedAudio, lockWithPasskey: false)
+        }
+        .fileImporter(
+            isPresented: $showAudioFileImporter,
+            allowedContentTypes: [.audio, .mpeg4Audio, .mp3, .wav, .aiff, .movie],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    importAndScanAudioFile(url: url, sourceKind: .importedAudio, lockWithPasskey: false)
                 }
+            case .failure(let error):
+                importErrorMessage = error.localizedDescription
+            }
+        }
+        .alert(L("import.failed"), isPresented: Binding(
+            get: { importErrorMessage != nil },
+            set: { if !$0 { importErrorMessage = nil } }
+        )) {
+            Button(L("common.done"), role: .cancel) { importErrorMessage = nil }
+        } message: {
+            Text(importErrorMessage ?? "")
+        }
+    }
+
+    /// Imports a picked/shared audio or video file, builds its 3-band acoustic waveform & speaker profiles,
+    /// adds it immediately to the library, and scans/transcribes it with Apple SpeechAnalyzer showing live progress.
+    private func importAndScanAudioFile(
+        url: URL,
+        sourceKind: RecordingSourceKind,
+        lockWithPasskey: Bool
+    ) {
+        let preferredLocales = activePrioritizedLocales
+        let autoDetect = (speechChoice == .auto || preferredLocales.count > 1)
+        let primaryLocale = effectiveSpeechLocale
+        let audioDir = recorder.audioDirectoryURL()
+
+        Task {
+            do {
+                let prepared = try await CallAudioAnalyzer.prepareImportedAudioSession(
+                    from: url,
+                    destinationDir: audioDir,
+                    sourceKind: sourceKind,
+                    preferredLocale: primaryLocale,
+                    lockWithPasskey: lockWithPasskey
+                )
+                let session = prepared.session
+                let fileURL = prepared.localFileURL
+                store.add(session)
+                if lockWithPasskey {
+                    passkeyManager.lock(sessionId: session.id)
+                }
+
+                store.refiningSessionIds.insert(session.id)
+                store.setProgress(
+                    sessionId: session.id,
+                    label: L("import.scanning_audio"),
+                    fraction: 0.08
+                )
+                defer {
+                    store.refiningSessionIds.remove(session.id)
+                    store.clearProgress(sessionId: session.id)
+                }
+
+                _ = await recorder.transcriber.requestAuthorization()
+                let result = await SpeechTranscriber.transcribeFileAutoDetect(
+                    url: fileURL,
+                    preferredLocales: preferredLocales,
+                    autoDetect: autoDetect,
+                    activitySamples: session.activitySamples,
+                    speakers: session.speakers
+                )
+                if !result.segments.isEmpty {
+                    store.replaceTranscript(
+                        sessionId: session.id,
+                        segments: result.segments,
+                        localeIdentifier: result.detectedLocale
+                    )
+                    server.broadcastSnapshot()
+                }
+            } catch {
+                importErrorMessage = error.localizedDescription
             }
         }
     }
@@ -392,6 +467,11 @@ public struct RootAdaptiveView: View {
 
     private var importToolsMenu: some View {
         Menu {
+            Button {
+                showAudioFileImporter = true
+            } label: {
+                Label(L("import.audio_file"), systemImage: "doc.badge.plus")
+            }
             Button {
                 showCallSheet = true
             } label: {

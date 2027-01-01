@@ -46,6 +46,59 @@ public enum AudioCaptureMode: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// Real-time recording compression presets trading storage footprint against acoustic fidelity.
+/// All presets encode directly to `.m4a` on the fly via Apple CoreAudio hardware encoders.
+public enum RecordingCompressionPreset: String, Codable, CaseIterable, Identifiable, Sendable {
+    case ultraCompact = "ultra_compact"
+    case voiceEfficient = "voice_efficient"
+    case balanced = "balanced"
+    case studioLossless = "studio_lossless"
+
+    public var id: String { rawValue }
+
+    public var fileExtension: String { "m4a" }
+
+    public var targetSampleRate: Double {
+        switch self {
+        case .ultraCompact: return 24_000
+        case .voiceEfficient: return 32_000
+        case .balanced: return 44_100
+        case .studioLossless: return 48_000
+        }
+    }
+
+    /// Nominal mono target bit rate in bits/sec (ALAC is variable lossless).
+    public var targetBitRate: Int {
+        switch self {
+        case .ultraCompact: return 24_000
+        case .voiceEfficient: return 48_000
+        case .balanced: return 96_000
+        case .studioLossless: return 420_000
+        }
+    }
+
+    public var codecBadge: String {
+        switch self {
+        case .ultraCompact: return "AAC 24k"
+        case .voiceEfficient: return "AAC 48k"
+        case .balanced: return "AAC 96k"
+        case .studioLossless: return "ALAC"
+        }
+    }
+
+    /// Estimated storage in MB per hour of mono recording.
+    public var estimatedMegabytesPerHour: Double {
+        let mb = (Double(targetBitRate) / 8.0) * 3600.0 / 1_048_576.0
+        return (mb * 10).rounded() / 10
+    }
+
+    /// Approximate size reduction factor vs uncompressed 48 kHz 32-bit Float PCM (~659 MB/hr).
+    public var compressionRatioVsRawPCM: Double {
+        let rawFloat32MBPerHour = (48_000.0 * 4.0 * 3600.0) / 1_048_576.0
+        return ((rawFloat32MBPerHour / max(1.0, estimatedMegabytesPerHour)) * 10).rounded() / 10
+    }
+}
+
 public enum PlaybackSkipMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case off
     case skipSilence
@@ -424,6 +477,7 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
     public var deviceName: String
     public var sourceKind: RecordingSourceKind
     public var audioCaptureMode: AudioCaptureMode
+    public var compressionPreset: RecordingCompressionPreset?
     public var channelCount: Int
     public var location: RecordingLocation?
     public var sleepReport: SleepBreathingSummary?
@@ -447,6 +501,7 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
         deviceName: String = "iPhone",
         sourceKind: RecordingSourceKind = .microphone,
         audioCaptureMode: AudioCaptureMode = .standard,
+        compressionPreset: RecordingCompressionPreset? = nil,
         channelCount: Int = 1,
         location: RecordingLocation? = nil,
         sleepReport: SleepBreathingSummary? = nil,
@@ -469,6 +524,7 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
         self.deviceName = deviceName
         self.sourceKind = sourceKind
         self.audioCaptureMode = audioCaptureMode
+        self.compressionPreset = compressionPreset
         self.channelCount = max(1, channelCount)
         self.location = location
         self.sleepReport = sleepReport
@@ -484,7 +540,7 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, createdAt, duration, audioFileName, localeIdentifier, isSample
-        case deviceName, sourceKind, audioCaptureMode, channelCount, location, sleepReport
+        case deviceName, sourceKind, audioCaptureMode, compressionPreset, channelCount, location, sleepReport
         case youtubeVideoId, youtubeUrl, isPasskeyProtected, passkeyCredentialId
         case speakers, activitySamples, transcript, bookmarks
     }
@@ -501,6 +557,7 @@ public struct RecordingSession: Codable, Identifiable, Hashable, Sendable {
         deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? "iPhone"
         sourceKind = try c.decodeIfPresent(RecordingSourceKind.self, forKey: .sourceKind) ?? .microphone
         audioCaptureMode = try c.decodeIfPresent(AudioCaptureMode.self, forKey: .audioCaptureMode) ?? .standard
+        compressionPreset = try c.decodeIfPresent(RecordingCompressionPreset.self, forKey: .compressionPreset)
         channelCount = max(1, try c.decodeIfPresent(Int.self, forKey: .channelCount) ?? 1)
         location = try c.decodeIfPresent(RecordingLocation.self, forKey: .location)
         sleepReport = try c.decodeIfPresent(SleepBreathingSummary.self, forKey: .sleepReport)

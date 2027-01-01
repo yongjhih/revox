@@ -390,5 +390,18 @@ final class I18nAndSleepTests: XCTestCase {
         XCTAssertEqual(speechJump ?? 0, 19.85, accuracy: 0.35)
         // Trailing silence after last speech (at 26.0s) jumps cleanly to end (30.0s)
         XCTAssertEqual(PlaybackSkipPlanner.nextJumpTarget(currentTime: 26.0, session: skipSession, mode: .speechOnly), 30.0)
+
+        // Verify real-time RecordingCompressionPreset storage & compression ratios across all 4 presets
+        XCTAssertLessThan(RecordingCompressionPreset.ultraCompact.estimatedMegabytesPerHour, 15.0)
+        XCTAssertGreaterThan(RecordingCompressionPreset.ultraCompact.compressionRatioVsRawPCM, 40.0)
+        XCTAssertLessThan(RecordingCompressionPreset.voiceEfficient.estimatedMegabytesPerHour, 25.0)
+        XCTAssertGreaterThan(RecordingCompressionPreset.voiceEfficient.compressionRatioVsRawPCM, 25.0)
+        XCTAssertLessThan(RecordingCompressionPreset.balanced.estimatedMegabytesPerHour, 50.0)
+        XCTAssertEqual(RecordingCompressionPreset.studioLossless.codecBadge, "ALAC")
+        for lang in ReVoxL10n.allLanguages {
+            for preset in RecordingCompressionPreset.allCases {
+                XCTAssertFalse(ReVoxL10n.compressionTitle(preset, language: lang).isEmpty)
+            }
+        }
     }
 }
